@@ -44,8 +44,9 @@ OUTPUTS = {
     "equiv": ([], ["top", "arch", "method"]),
     "fpga": (["-o", "ice40.json", "--asc", "design.asc", "--bin", "design.bin"],
              ["top", "device", "package", "area"]),
+    "asic": (["-o", "sky130.v"], ["top"]),
 }
-FILES = ["wave.vcd", "design.v", "netlist.json", "netlist.v", "ice40.json", "design.asc", "design.bin"]
+FILES = ["wave.vcd", "design.v", "netlist.json", "netlist.v", "ice40.json", "design.asc", "design.bin", "sky130.v"]
 
 
 def examples():
@@ -61,8 +62,8 @@ def examples():
 def build_args(cmd, opts, work, design):
     fixed, allowed = OUTPUTS[cmd]
     args = [cmd]
-    if cmd == "gatesim" and opts.get("arch") == "ice40":
-        args.append("ice40")
+    if cmd == "gatesim" and opts.get("arch") in ("ice40", "sky130"):
+        args.append(opts["arch"])
     for i in range(0, len(fixed), 2):
         args += [fixed[i], os.path.join(work, fixed[i + 1])]
     for k in allowed:

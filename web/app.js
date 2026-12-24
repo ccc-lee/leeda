@@ -106,10 +106,11 @@ document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("cli
 function mark(tab, on) { document.querySelector(`#tabs button[data-tab=${tab}]`).classList.toggle("has", on); }
 
 function clearResults() {
-  for (const id of ["argv", "out", "err", "verilog", "netlist", "fpga"]) $(id).textContent = "";
-  $("netstats").replaceChildren(); $("fpgastats").replaceChildren(); $("files").replaceChildren();
+  for (const id of ["argv", "out", "err", "verilog", "netlist", "fpga", "asic"]) $(id).textContent = "";
+  $("netstats").replaceChildren(); $("fpgastats").replaceChildren(); $("asicstats").replaceChildren();
+  $("files").replaceChildren();
   $("wave").replaceChildren(); $("waveInfo").textContent = "";
-  ["wave", "verilog", "netlist", "fpga"].forEach((t) => mark(t, false));
+  ["wave", "verilog", "netlist", "fpga", "asic"].forEach((t) => mark(t, false));
   vcd = null;
   banner(null);
 }
@@ -199,7 +200,7 @@ function fitWave() { if (vcd) scale = Math.max(0.01, ($("wave").clientWidth - 16
 
 // ---- running ----
 
-const LABELS = { check: "檢查", sim: "模擬", verilog: "Verilog", synth: "合成", gatesim: "閘級模擬", equiv: "等價證明", fpga: "FPGA 流程" };
+const LABELS = { check: "檢查", sim: "模擬", verilog: "Verilog", synth: "合成", gatesim: "閘級模擬", equiv: "等價證明", fpga: "FPGA 流程", asic: "ASIC 對映" };
 
 function opts(cmd) {
   const [device, pkg] = $("device").value.split("/");
@@ -238,7 +239,9 @@ function show(cmd, res) {
   $("out").textContent = res.out;
   showErr(res.err);
   const ok = res.code === 0;
-  const lastLine = (res.out.trim().split("\n").pop() || "").slice(0, 160);
+  const outLines = res.out.trim().split("\n");
+  // the summary: the last line, except for asic (cells and area come first)
+  const lastLine = ((cmd === "asic" ? outLines[0] : outLines.pop()) || "").slice(0, 160);
   banner(ok ? "pass" : "fail", (ok ? "✔ " : "✘ ") + LABELS[cmd] + (ok ? "成功" : res.code === 3 ? "：不確定" : "失敗") +
     (lastLine ? " — " + lastLine : ""));
   const f = res.files || {};
@@ -262,11 +265,19 @@ function show(cmd, res) {
     mark("fpga", true);
     if (ok) tab = "fpga";
   }
+  if (f["sky130.v"]) {
+    // leeda asic prints "  CELL  COUNT" lines after the summary
+    const rows = res.out.split("\n").map((l) => l.trim().split(/\s+/)).filter((p) => p.length === 2 && /^\d+$/.test(p[1]));
+    table($("asicstats"), ["元件", "數量"], rows);
+    $("asic").textContent = (res.out.split("\n")[0] || "") + "\n\n" + f["sky130.v"];
+    mark("asic", true);
+    if (ok) tab = "asic";
+  }
   showTab(tab);
   if (tab === "wave") { fitWave(); redrawWave(); }
 }
 
-for (const cmd of ["check", "sim", "verilog", "synth", "gatesim", "equiv", "fpga"])
+for (const cmd of ["check", "sim", "verilog", "synth", "gatesim", "equiv", "fpga", "asic"])
   $("cmd" + cmd[0].toUpperCase() + cmd.slice(1)).addEventListener("click", () => runCmd(cmd));
 
 // ---- start ----

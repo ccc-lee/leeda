@@ -59,6 +59,8 @@ def main():
               code == 200 and r["code"] == 0 and "ok" in r["out"] and "$enddefinitions" in r["files"].get("wave.vcd", ""))
         code, r = post({"cmd": "synth", "name": "counter", "source": counter["text"]})
         check("synth returns the netlist", code == 200 and r["code"] == 0 and '"$_DFF_P_"' in r["files"].get("netlist.json", ""))
+        code, r = post({"cmd": "asic", "name": "counter", "source": counter["text"]})
+        check("asic returns the SKY130 netlist", code == 200 and r["code"] == 0 and "sky130_fd_sc_hd__dfxtp_1" in r["files"].get("sky130.v", ""))
         bad = counter["text"].replace("mux en (q + 1) q", "mux en (q + 1) en")
         code, r = post({"cmd": "check", "name": "counter", "source": bad})
         check("reports an error at its line", code == 200 and r["code"] != 0 and "counter.lee:" in r["err"])
