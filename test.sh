@@ -5,7 +5,7 @@
 #   synth    the netlist; yosys reads the JSON back (read_json, check -assert)
 #   gatesim  the tests on the netlist (leeda's gate-level simulator)
 #   netlist  the netlist's structural Verilog under iverilog prints the same trace
-#   equiv    yosys proves the netlist equal to the RTL (unless the file says `-- equiv: skip`)
+#   equiv    yosys proves the netlist equal to the RTL (equiv_induct, else sat -tempinduct)
 # LEE: the lee executable (default: lee on PATH). --quick: skip gatesim.
 set -e
 cd "$(dirname "$0")"
@@ -42,10 +42,19 @@ for f in examples/*.lee; do
   [ $quick = 1 ] || check "$n" gatesim bin/leeda gatesim "$f"
   if have yosys; then
     check "$n" readback yosys -q -p "read_json $out/$n.json; hierarchy -check -top $n; check -assert"
-    if grep -q '^-- equiv: skip' "$f"; then printf ' (equiv skipped)'
-    else check "$n" equiv bin/leeda equiv "$f"; fi
+    check "$n" equiv bin/leeda equiv "$f"
   fi
   echo
 done
+if have yosys; then
+  # a broken netlist must be refuted: the counter's first AND made an OR
+  python3 -c "import sys; s=open(sys.argv[1]).read(); open(sys.argv[2],'w').write(s.replace('\"\$_AND_\"','\"\$_OR_\"',1))" \
+    "$out/counter.json" "$out/counter_bad.json"
+  for m in induct sat; do
+    if bin/leeda equiv --method $m --gate "$out/counter_bad.json" examples/counter.lee > "$out/bad_$m.log" 2>&1; then
+      echo "FAIL a broken netlist passed equiv --method $m"; fail=1
+    else echo "ok   a broken netlist is refuted (equiv --method $m)"; fi
+  done
+fi
 [ $fail = 0 ] && echo "all ok" || echo "FAILED"
 exit $fail

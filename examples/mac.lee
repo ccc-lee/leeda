@@ -1,4 +1,3 @@
--- equiv: skip (16-bit multiplier: yosys equiv_induct does not finish)
 /-! A multiply-accumulate unit with a parity / popcount-style flag and a
 byte swap: exercises mul, concat, slices, shifts and reductions. -/
 import Leeda

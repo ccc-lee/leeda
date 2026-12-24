@@ -196,14 +196,37 @@ def cmdGatesim (tests : List (String × Test)) (args : List String) : IO Nat := 
         failed := failed + 1
   return (if failed == 0 then 0 else 1)
 
-/-- The yosys script that proves the netlist (gate) equal to the RTL (gold). -/
-def equivScript (top dir : String) : String :=
+/-- Reads the RTL as `gold` and the netlist as `gate`. -/
+def loadBoth (top dir : String) : String :=
   let t := Verilog.ident top
   "read_verilog " ++ Path.join dir "gold.v" ++ "\nprep -top " ++ t ++ "\nrename " ++ t ++ " gold\ndesign -stash gold\n" ++
   "read_json " ++ Path.join dir "gate.json" ++ "\nrename " ++ t ++ " gate\ndesign -stash gate\n" ++
-  "design -copy-from gold -as gold gold\ndesign -copy-from gate -as gate gate\n" ++
-  "equiv_make gold gate equiv\nhierarchy -top equiv\nequiv_simple -seq 2\nequiv_induct -seq 2\n" ++
-  "equiv_status -assert\n"
+  "design -copy-from gold -as gold gold\ndesign -copy-from gate -as gate gate\n"
+
+/-- `induct`: yosys pairs the signals by name (`equiv_make`) and proves each
+pair by induction (`equiv_induct`): fast when the registers correspond.
+`sat`: a miter of the two designs, proved by temporal induction from the
+all-zero state (`sat -tempinduct`, after the reset the states are reachable);
+slower, but it also finishes on designs that are hard for `equiv_induct`
+(multipliers). -/
+def equivScript (method top dir : String) : String :=
+  if method == "sat" then
+    loadBoth top dir ++ "miter -equiv -flatten -make_assert gold gate miter\nhierarchy -top miter\nasync2sync\n" ++
+      "sat -verify -prove-asserts -tempinduct -set-init-zero -seq 1 miter\n"
+  else
+    loadBoth top dir ++ "equiv_make gold gate equiv\nhierarchy -top equiv\nequiv_simple -seq 2\nequiv_induct -seq 2\n" ++
+      "equiv_status -assert\n"
+
+/-- Runs one method: 0 proven, 1 refuted or failed, 124 timeout. -/
+def runYosys (method top dir secs : String) : IO (Except IO.Error IO.Process.Output) := do
+  let script := Path.join dir ("equiv_" ++ method ++ ".ys")
+  IO.writeFile script (equivScript method top dir)
+  IO.Process.output { cmd := "sh", args := ["-c",
+    "if command -v timeout >/dev/null; then exec timeout " ++ secs ++ " yosys -q -s \"$0\"; else exec yosys -q -s \"$0\"; fi",
+    script] }
+
+def methodName (m : String) : String :=
+  if m == "sat" then "yosys sat -tempinduct" else "yosys equiv_induct"
 
 def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := do
   match ← checkedTop "equiv" mods args with
@@ -215,12 +238,22 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
     let _ ← IO.FS.createDirAll dir
     let n := Synth.synth m
     IO.writeFile (Path.join dir "gold.v") (Verilog.module m)
-    IO.writeFile (Path.join dir "gate.json") (Yosys.json n)
-    IO.writeFile (Path.join dir "equiv.ys") (equivScript m.name dir)
-    let secs := (opt ["--timeout"] args).getD "60"
-    let r ← IO.Process.output { cmd := "sh", args := ["-c",
-      "if command -v timeout >/dev/null; then exec timeout " ++ secs ++ " yosys -q -s \"$0\"; else exec yosys -q -s \"$0\"; fi",
-      Path.join dir "equiv.ys"] }
+    match opt ["--gate"] args with
+    | some g =>
+      -- a netlist from elsewhere (yosys JSON whose top module has the module's name)
+      let _ ← IO.Process.output { cmd := "cp", args := [g, Path.join dir "gate.json"] }
+    | none => IO.writeFile (Path.join dir "gate.json") (Yosys.json n)
+    let method := (opt ["--method"] args).getD "auto"
+    let secs := (opt ["--timeout"] args).getD "120"
+    -- auto: equiv_induct for a short while, then sat -tempinduct
+    let first := if method == "auto" then "induct" else method
+    let firstSecs := if method == "auto" then "20" else secs
+    let r1 ← runYosys first m.name dir firstSecs
+    let retry := match r1 with
+      | .ok o => method == "auto" && o.exitCode == 124
+      | .error _ => false
+    let used := if retry then "sat" else first
+    let r ← if retry then runYosys "sat" m.name dir secs else pure r1
     if (opt ["--keep"] args).isNone then
       let _ ← IO.FS.removeAll dir
     match r with
@@ -229,13 +262,15 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
       return 2
     | .ok o =>
       if o.exitCode == 0 then
-        IO.println ("module " ++ m.name ++ ": netlist (" ++ toString n.prune.cellCount ++
-          " cells) is equivalent to the RTL (yosys equiv_induct)")
+        let what := match opt ["--gate"] args with
+          | some g => g
+          | none => "netlist (" ++ toString n.prune.cellCount ++ " cells)"
+        IO.println ("module " ++ m.name ++ ": " ++ what ++ " is equivalent to the RTL (" ++ methodName used ++ ")")
         return 0
       if o.exitCode == 124 then
-        IO.println ("module " ++ m.name ++ ": unknown (yosys gave no answer in " ++ secs ++ " s)")
+        IO.println ("module " ++ m.name ++ ": unknown (" ++ methodName used ++ " gave no answer in " ++ secs ++ " s)")
         return 3
-      IO.println ("module " ++ m.name ++ ": NOT proven equivalent")
+      IO.println ("module " ++ m.name ++ ": NOT proven equivalent (" ++ methodName used ++ ")")
       IO.print o.stdout
       IO.print o.stderr
       return 1

@@ -15,7 +15,7 @@ def commands : List (String × String) := [
   ("verilog", "write the module as Verilog; --top NAME, -o FILE.v, --tb TB.v [--test NAME]"),
   ("synth", "synthesize to a gate netlist; --top NAME, -o OUT.json (yosys JSON), --verilog OUT.v"),
   ("gatesim", "run the tests on the synthesized netlist; --test NAME, --trace"),
-  ("equiv", "prove the netlist equal to the RTL with yosys; --top NAME, --keep DIR, --timeout SECS (60; exit 3 = unknown)"),
+  ("equiv", "prove the netlist equal to the RTL with yosys; --method auto|induct|sat, --timeout SECS (120; exit 3 = unknown), --keep DIR, --gate NET.json (check that netlist instead)"),
   ("help", "this text")]
 
 def usage : String :=

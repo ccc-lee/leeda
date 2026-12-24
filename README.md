@@ -25,6 +25,9 @@ error from Lee's checker.
 ```sh
 bin/leeda sim examples/counter.lee            # run the tests; --trace, --vcd wave.vcd, --test NAME
 bin/leeda verilog -o counter.v examples/counter.lee   # word-level Verilog; --tb tb.v: an iverilog testbench
+bin/leeda synth -o counter.json --verilog counter_net.v examples/counter.lee   # gate netlist
+bin/leeda gatesim examples/counter.lee        # the tests on the netlist
+bin/leeda equiv examples/mac.lee             # yosys proves the netlist equal to the RTL
 bin/leeda list examples/alu.lee
 bin/leeda check examples/alu.lee
 ./test.sh                                     # unit tests + every example (simulator vs iverilog)
