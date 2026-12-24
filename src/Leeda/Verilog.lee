@@ -47,6 +47,7 @@ def emit : Expr → Out → String × Out
   | .const w v, o => emitWire w (constText w v) o
   | .ref n _, o => (ident n, o)
   | .memRead n w addr, o => let r := emit addr o; emitWire w (ident n ++ "[" ++ r.1 ++ "]") r.2
+
   | .not a, o => let r := emit a o; emitWire a.width ("~" ++ r.1) r.2
   | .and a b, o =>
     let ra := emit a o
@@ -140,11 +141,20 @@ def module (m : Module) : String :=
           let ad := emit w.2.1 e.2
           let d := emit w.2.2 ad.2
           (d.2, a2.2 ++ ["    if (" ++ e.1 ++ ") " ++ ident mem.name ++ "[" ++ ad.1 ++ "] <= " ++ d.1 ++ ";"])) (acc.1, [])
+      -- read ports: the word before the edge (non-blocking), 0 beyond the depth
+      let rports := mem.reads.foldl (fun (a2 : Out × List String) r =>
+          let ad := emit r.2 a2.1
+          let word := ident mem.name ++ "[" ++ ad.1 ++ "]"
+          let rhs := if 2 ^ r.2.width ≤ mem.depth then word else
+            "(" ++ ad.1 ++ " < " ++ toString mem.depth ++ ") ? " ++ word ++ " : " ++ constText mem.width 0
+          (ad.2, a2.2 ++ ["    " ++ ident r.1 ++ " <= " ++ rhs ++ ";"])) (ports.1, [])
+      let ports := (rports.1, ports.2 ++ rports.2)
       let iv := "_mi_" ++ String.mk (mem.name.toList.map (fun c => if isIdChar c then c else '_'))
       (ports.1, acc.2 ++ ["  reg " ++ range mem.width ++ ident mem.name ++ " [0:" ++ toString (mem.depth - 1) ++ "];",
         "  integer " ++ iv ++ ";",
         "  initial for (" ++ iv ++ " = 0; " ++ iv ++ " < " ++ toString mem.depth ++ "; " ++ iv ++ " = " ++ iv ++ " + 1) " ++
           ident mem.name ++ "[" ++ iv ++ "] = " ++ constText mem.width 0 ++ ";"] ++
+        mem.reads.map (fun r => "  reg " ++ range mem.width ++ ident r.1 ++ " = " ++ constText mem.width 0 ++ ";") ++
         (if ports.2.isEmpty then [] else ["  always @(posedge clk) begin"] ++ ports.2 ++ ["  end"])))
     (o4, [])
   let resets := m.regs.map (fun r => "      " ++ ident r.name ++ " <= " ++ constText r.width r.init ++ ";")

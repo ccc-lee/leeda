@@ -91,6 +91,16 @@ if have yosys; then
     if bin/leeda fpga --no-reset --pcf examples/icebreaker.pcf --bin "$out/hello.bin" examples/uart.lee > "$out/hello.log" 2>&1 &&
        [ -s "$out/hello.bin" ] && grep -q "PASS at 12.00 MHz" "$out/hello.log"; then echo "ok   uart: iCEBreaker bitstream (no reset, pins from the PCF)"
     else echo "FAIL uart: iCEBreaker flow"; tail -5 "$out/hello.log"; fail=1; fi
+    # block RAM: the register file's memory becomes SB_RAM40_4K, placed and routed, and the
+    # mapping under yosys's own iCE40 cell models (iverilog) gives the simulator's trace
+    cells_sim="$(yosys-config --datdir)/ice40/cells_sim.v"
+    if bin/leeda fpga --device hx8k --package ct256 --asc "$out/rf.asc" -o "$out/rf.json" examples/regfile.lee > "$out/rf.log" 2>&1 &&
+       grep -q "4 SB_RAM40_4K" "$out/rf.log" && grep -q "ICESTORM_RAM: *4/" "$out/rf.log" &&
+       yosys -q -p "read_verilog -lib $cells_sim; read_json $out/rf.json; write_verilog -noattr $out/rf_ice.v" &&
+       iverilog -g2012 -o "$out/rf_ice.vvp" "$out/rf_ice.v" "$out/regfile_regfileTest_tb.v" "$cells_sim" 2> /dev/null &&
+       vvp -n "$out/rf_ice.vvp" | grep -v 'finish called' | diff -q - "$out/regfile.trace" > /dev/null
+    then echo "ok   regfile: block RAM placed and routed; agrees with yosys's SB_RAM40_4K model"
+    else echo "FAIL regfile: block RAM flow"; tail -5 "$out/rf.log"; fail=1; fi
   fi
   for m in induct sat; do
     if bin/leeda equiv --method $m --gate "$out/counter_bad.json" examples/counter.lee > "$out/bad_$m.log" 2>&1; then

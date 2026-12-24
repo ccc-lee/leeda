@@ -8,6 +8,7 @@ import Leeda.Netlist
 import Leeda.Synth
 import Leeda.Yosys
 import Leeda.GateSim
+import Leeda.Bram
 import Leeda.Ice40
 import Leeda.Liberty
 import Leeda.Asic

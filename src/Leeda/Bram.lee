@@ -1,0 +1,67 @@
+/-! Block RAM extraction for iCE40. A memory whose every read is a
+synchronous read port (`Mem.readSync`), with one write port and at most 256
+words, matches `SB_RAM40_4K` in its 256 × 16 mode exactly: the read register
+takes the word before the edge's write, starts at 0 and is not reset. Such a
+memory is taken out of the module before synthesis: its read ports become
+inputs and its write port and read addresses outputs, which the iCE40 writer
+then connects to block RAM cells instead of module ports. -/
+import Leeda.Ir
+
+namespace Leeda.Bram
+
+/-- An extracted memory and the names of the ports that stand for its pins. -/
+structure Ram where
+  name : String
+  width : Nat
+  depth : Nat
+  /-- the write enable, address (8 bits) and data outputs -/
+  we : String
+  waddr : String
+  wdata : String
+  /-- the read ports: the data input and its address output (8 bits) -/
+  reads : List (String × String)
+  deriving BEq, Repr, Inhabited
+
+/-- Block RAM cells a memory takes: one per 16 bits of width, per read port. -/
+def Ram.blocks (r : Ram) : Nat := (r.width + 15) / 16 * r.reads.length
+
+/-- Every expression of the module except the memories' own ports. -/
+def Module.exprs (m : Module) : List Expr :=
+  m.wires.map (fun w => w.2) ++ m.regs.map (fun r => r.next) ++ m.outputs.map (fun o => o.2) ++
+    m.asserts.map (fun a => a.2)
+
+def memExprs (mem : Memory) : List Expr :=
+  mem.writes.foldl (fun acc w => acc ++ [w.1, w.2.1, w.2.2]) [] ++ mem.reads.map (fun r => r.2)
+
+/-- Whether memory `mem` of module `m` can be a block RAM. -/
+def fits (m : Module) (mem : Memory) : Bool :=
+  let others := Module.exprs m ++ m.mems.foldl (fun acc mm => acc ++ memExprs mm) []
+  mem.depth ≤ 256 && mem.depth > 0 && mem.writes.length == 1 && !mem.reads.isEmpty &&
+    -- no asynchronous read anywhere
+    !(others.any (fun e => e.refs.contains mem.name)) &&
+    -- addresses of at most 8 bits (wider ones would wrap around in the block)
+    (mem.writes.all (fun w => w.2.1.width ≤ 8)) && (mem.reads.all (fun r => r.2.width ≤ 8))
+
+/-- An address widened to the block's 8 bits. -/
+def addr8 (a : Expr) : Expr := if a.width < 8 then .concat (.const (8 - a.width) 0) a else a
+
+/-- The module with its block-RAM memories taken out, and those memories. -/
+def extract (m : Module) : Module × List Ram :=
+  let picked := m.mems.filter (fits m)
+  let rams := picked.map (fun mem =>
+    ({ name := mem.name, width := mem.width, depth := mem.depth, we := mem.name ++ "__we",
+       waddr := mem.name ++ "__waddr", wdata := mem.name ++ "__wdata",
+       reads := mem.reads.map (fun r => (r.1, r.1 ++ "__raddr")) } : Ram))
+  let ins := picked.foldl (fun acc mem => acc ++ mem.reads.map (fun r => ({ name := r.1, width := mem.width } : Port))) []
+  let outs := picked.foldl (fun (acc : List (String × Expr)) mem =>
+    match mem.writes with
+    | [(en, a, d)] =>
+      -- writes beyond the depth are dropped, so the unused words stay 0 and read as 0
+      let en2 := if 2 ^ a.width ≤ mem.depth then en else .and en (.ult a (.const a.width mem.depth))
+      acc ++ [(mem.name ++ "__we", en2), (mem.name ++ "__waddr", addr8 a), (mem.name ++ "__wdata", d)] ++
+        mem.reads.map (fun r => (r.1 ++ "__raddr", addr8 r.2))
+    | _ => acc) []
+  ({ m with inputs := m.inputs ++ ins, outputs := m.outputs ++ outs,
+            mems := m.mems.filter (fun mem => !(fits m mem)) }, rams)
+
+end Leeda.Bram

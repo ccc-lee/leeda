@@ -8,6 +8,7 @@ flip-flop inputs. A LUT's INIT is its cone evaluated on the 16 leaf values. -/
 import Std.HashMap
 import Leeda.Netlist
 import Leeda.Yosys
+import Leeda.Bram
 
 namespace Leeda.Ice40
 
@@ -192,6 +193,8 @@ structure Mapped where
   ffs : List Ff
   carries : List Carry
   depth : Nat
+  /-- block RAMs, connected through the netlist's ports named in them -/
+  rams : List Bram.Ram := []
 
 /-- The reset node `rst`'s id. -/
 def rstId (n : Netlist) : Nat :=
@@ -527,18 +530,63 @@ def Mapped.regNets (m : Mapped) (inverted : Bool) : List (String × List Nat) ×
   let invs := (regs.foldl (fun (acc : List Nat) p => acc ++ p.2.filter (fun b => (invOf b).isSome && !lutOuts.contains b)) []).eraseDups
   (regs, invs.map (fun b => { out := b, ins := [(invOf b).getD 0], init := 0x5555 }))
 
+/-- The netlist ports that stand for block RAM pins, not module ports. -/
+def Mapped.ramPorts (m : Mapped) : List String :=
+  m.rams.foldl (fun acc r => acc ++ [r.we, r.waddr, r.wdata] ++ r.reads.foldl (fun a2 p => a2 ++ [p.1, p.2]) []) []
+
+def zeros32 : String := "00000000000000000000000000000000"
+
+def binStr32 (v : Nat) : String :=
+  String.join ((List.range 32).reverse.map (fun i => if bitOf v i then "1" else "0"))
+
+/-- The `SB_RAM40_4K` cells (256 × 16) of the block RAMs: per read port, one
+cell per 16 bits of width, all written alike. Unused data outputs get bit
+numbers from `fresh` on. -/
+def ramCells (m : Mapped) (clk fresh : Nat) (forEquiv : Bool) : List String :=
+  let n := m.net
+  let bitsOf := fun (name : String) => (((n.outputs ++ n.inputs).find? (fun p => p.1 == name)).map (fun p => p.2)).getD []
+  let r := m.rams.foldl (fun (acc : List String × Nat) ram =>
+    let we := (bitsOf ram.we).headD 0
+    let wa := bitsOf ram.waddr
+    let wd := bitsOf ram.wdata
+    ram.reads.foldl (fun (a2 : List String × Nat) rp =>
+      let q := bitsOf rp.1
+      let ra := bitsOf rp.2
+      (List.range ((ram.width + 15) / 16)).foldl (fun (a3 : List String × Nat) blk =>
+        let lo := 16 * blk
+        let wdata := (List.range 16).map (fun k => wd.getD (lo + k) 0)
+        let rdata := (List.range 16).map (fun k => if lo + k < q.length then q.getD (lo + k) 0 else a3.2 + k)
+        let addr := fun (bs : List Nat) => (List.range 11).map (fun k => bs.getD k 0)
+        let conns : List (String × String × List Nat) :=
+          [("RCLK", "input", [clk]), ("RCLKE", "input", [1]), ("RE", "input", [1]), ("RADDR", "input", addr ra),
+           ("WCLK", "input", [clk]), ("WCLKE", "input", [1]), ("WE", "input", [we]), ("WADDR", "input", addr wa),
+           ("MASK", "input", List.replicate 16 0), ("WDATA", "input", wdata), ("RDATA", "output", rdata)]
+        let cell := "        " ++ Yosys.jstr ("ram_" ++ rp.1 ++ "_" ++ toString blk) ++
+          ": {\n          \"hide_name\": 0,\n          \"type\": \"SB_RAM40_4K\",\n" ++
+          "          \"parameters\": {\"READ_MODE\": \"" ++ zeros32 ++ "\", \"WRITE_MODE\": \"" ++ zeros32 ++ "\"" ++
+          (if forEquiv then ", \"DEPTH\": \"" ++ binStr32 ram.depth ++ "\"" else "") ++ "},\n" ++
+          "          \"attributes\": {},\n          \"port_directions\": {" ++
+          ", ".intercalate (conns.map (fun c => Yosys.jstr c.1 ++ ": " ++ Yosys.jstr c.2.1)) ++ "},\n" ++
+          "          \"connections\": {" ++ ", ".intercalate (conns.map (fun c => Yosys.jstr c.1 ++ ": " ++ Yosys.bitsJ c.2.2)) ++
+          "}\n        }"
+        (a3.1 ++ [cell], a3.2 + 16)) a2) acc) ([], fresh)
+  r.1
+
 /-- The yosys JSON of the mapping; `forEquiv` also names the registers stored
 inverted, through inverter LUTs (for `leeda equiv` only: they would cost logic cells). -/
 def Mapped.jsonWith (m : Mapped) (forEquiv : Bool) : String :=
   let n := m.net
   let clk := n.nodes.size
-  let ports := [Yosys.portJ "clk" "input" [clk]] ++ n.inputs.map (fun p => Yosys.portJ p.1 "input" p.2) ++
-    n.outputs.map (fun p => Yosys.portJ p.1 "output" p.2)
+  let ramPorts := m.ramPorts
+  let ports := [Yosys.portJ "clk" "input" [clk]] ++
+    (n.inputs.filter (fun p => !ramPorts.contains p.1)).map (fun p => Yosys.portJ p.1 "input" p.2) ++
+    (n.outputs.filter (fun p => !ramPorts.contains p.1)).map (fun p => Yosys.portJ p.1 "output" p.2)
   let rn := m.regNets forEquiv
   let regNets := rn.1
   -- the inverters drive nothing but the names: `keep`, or yosys's opt_clean drops them
   let keep := fun (j : String) => j.replace "\"attributes\": {}" "\"attributes\": {\"keep\": \"00000000000000000000000000000001\"}"
-  let cells := m.luts.map lutJ ++ rn.2.map (fun l => keep (lutJ l)) ++ m.carries.map carryJ ++ m.ffs.map (dffJ clk)
+  let cells := m.luts.map lutJ ++ rn.2.map (fun l => keep (lutJ l)) ++ m.carries.map carryJ ++ m.ffs.map (dffJ clk) ++
+    ramCells m clk (clk + 1) forEquiv
   let nets := [Yosys.netJ "clk" [clk]] ++ n.inputs.map (fun p => Yosys.netJ p.1 p.2) ++
     n.outputs.map (fun p => Yosys.netJ p.1 p.2) ++ regNets.map (fun p => if forEquiv then keep (Yosys.netJ p.1 p.2) else Yosys.netJ p.1 p.2)
   "{\n  \"creator\": \"leeda\",\n  \"modules\": {\n    " ++ Yosys.jstr n.name ++ ": {\n" ++

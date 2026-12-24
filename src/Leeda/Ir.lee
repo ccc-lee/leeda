@@ -157,7 +157,15 @@ structure Memory where
   width : Nat
   depth : Nat
   writes : List (Expr × Expr × Expr) := []
+  /-- synchronous read ports `(name, address)`: at the clock edge `name` takes
+  the word at the address (as before that edge's writes), starting at 0 and
+  not reset, like a block RAM's read register -/
+  reads : List (String × Expr) := []
   deriving BEq, Repr, Inhabited
+
+/-- A memory's state before the first edge: its words and read ports, all 0. -/
+def Memory.initial (mem : Memory) : List (String × Nat) :=
+  (List.range mem.depth).map (fun i => (memKey mem.name i, 0)) ++ mem.reads.map (fun r => (r.1, 0))
 
 /-- A synchronous module with an implicit clock and a synchronous reset to
 the registers' initial values. `wires` are in definition order: a wire reads
@@ -191,14 +199,16 @@ def Module.evalWires (wires : List (String × Expr)) (env : Env) : Env :=
 /-- The register values after reset. -/
 def Module.initState (m : Module) : Env :=
   m.regs.map (fun r => (r.name, trunc r.width r.init)) ++
-    m.mems.foldl (fun acc mem => acc ++ (List.range mem.depth).map (fun i => (memKey mem.name i, 0))) []
+    m.mems.foldl (fun acc mem => acc ++ mem.initial) []
 
-/-- A memory's words after the clock edge: each enabled write port in turn. -/
+/-- A memory's words after the clock edge (each enabled write port in turn),
+then its read ports (the words before the edge). -/
 def Memory.next (mem : Memory) (look : String → Nat) : List (String × Nat) :=
   (List.range mem.depth).map (fun i =>
     (memKey mem.name i, mem.writes.foldl (fun (v : Nat) w =>
       if w.1.eval look != 0 && w.2.1.eval look == i then trunc mem.width (w.2.2.eval look) else v)
-      (look (memKey mem.name i))))
+      (look (memKey mem.name i)))) ++
+  mem.reads.map (fun r => (r.1, trunc mem.width (look (memKey mem.name (r.2.eval look)))))
 
 /-- One clock cycle: inputs and register values in, outputs and the next
 register values out. The semantics every tool must agree with. -/
@@ -253,7 +263,8 @@ def Expr.check (known : List Port) : Expr → List String
 duplicate names. Empty means well formed. -/
 def Module.problems (m : Module) : List String :=
   let base := m.inputs ++ m.regs.map (fun r => ({ name := r.name, width := r.width } : Port)) ++
-    m.mems.map (fun mem => ({ name := mem.name, width := mem.width } : Port))
+    m.mems.map (fun mem => ({ name := mem.name, width := mem.width } : Port)) ++
+    m.mems.foldl (fun acc mem => acc ++ mem.reads.map (fun r => ({ name := r.1, width := mem.width } : Port))) []
   let r := m.wires.foldl (fun (acc : List Port × List String) w =>
       (acc.1 ++ [{ name := w.1, width := w.2.width }], acc.2 ++ Expr.check acc.1 w.2))
     (base, [])
@@ -273,7 +284,8 @@ def Module.problems (m : Module) : List String :=
       (if w.1.width == 1 then [] else ["memory `" ++ mem.name ++ "`: write enable of width " ++ toString w.1.width]) ++
       (if w.2.2.width == mem.width then [] else ["memory `" ++ mem.name ++ "` of width " ++ toString mem.width ++
         " gets a word of width " ++ toString w.2.2.width]) ++
-      Expr.check known w.1 ++ Expr.check known w.2.1 ++ Expr.check known w.2.2) []) ([] : List String)
+      Expr.check known w.1 ++ Expr.check known w.2.1 ++ Expr.check known w.2.2) [] ++
+    mem.reads.foldl (fun (a2 : List String) r => a2 ++ Expr.check known r.2) []) ([] : List String)
   r.2 ++ regErrs ++ outErrs ++ propErrs ++ memErrs ++ (dups.eraseDups.map (fun n => "`" ++ n ++ "` is defined twice"))
 
 end Leeda

@@ -48,9 +48,9 @@ def cntTest : Test := Test.build "cnt" cnt do
   ticks 4
   peek "q_out"
 
-#eval cntTest.run.trace == (GateSim.run (Synth.synth cnt) cntTest).1
+#eval cntTest.run.trace == (GateSim.run (Synth.synth cnt) [] cntTest).1
 -- expect: true
-#eval (GateSim.run (Synth.synth cnt) cntTest).1
+#eval (GateSim.run (Synth.synth cnt) [] cntTest).1
 -- expect: ["0 q_out 5", "2 q_out 3", "6 q_out 7"]
 
 -- add / sub under a select share one adder (Gates.addsub), and the result agrees with the IR

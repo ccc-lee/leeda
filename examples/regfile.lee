@@ -1,0 +1,40 @@
+/-! A RISC-V register file: 32 registers of 32 bits, one write port and two
+synchronous read ports (a read gives the register at the next clock edge, as
+a block RAM does); `x0` always reads 0. On iCE40 it becomes block RAM. -/
+import Leeda
+open Leeda
+
+def regfile : Module := Module.build "regfile" do
+  let we ← input "we" 1
+  let rd ← input "rd" 5
+  let wdata ← input "wdata" 32
+  let rs1 ← input "rs1" 5
+  let rs2 ← input "rs2" 5
+  let x ← mem "x" 32 32
+  -- writes to x0 are dropped, so it stays 0
+  x.write (we &&& ~~~(rd === 0)) rd wdata
+  let a ← x.readSync rs1
+  let b ← x.readSync rs2
+  output "r1" a
+  output "r2" b
+
+def regfileTest : Test := Test.build "regfile" regfile do
+  poke "we" 1
+  poke "rd" 1
+  poke "wdata" 0x12345678
+  tick
+  poke "rd" 0                 -- dropped: x0 stays 0
+  poke "wdata" 99
+  tick
+  poke "rd" 31
+  poke "wdata" 0xFFFFFFFF
+  poke "rs1" 1
+  poke "rs2" 31
+  tick
+  expect "r1" 0x12345678
+  expect "r2" 0                -- read at the edge that wrote x31: the old word
+  poke "we" 0
+  poke "rs1" 0
+  tick
+  expect "r1" 0
+  expect "r2" 0xFFFFFFFF

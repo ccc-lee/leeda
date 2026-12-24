@@ -31,6 +31,7 @@ bin/leeda equiv examples/mac.lee             # yosys proves the netlist equal to
 bin/leeda fpga --asc c.asc --bin c.bin examples/counter.lee   # iCE40: LUT4 / carry / DFF mapping, nextpnr-ice40, icepack
 bin/leeda gatesim ice40 examples/counter.lee  # the tests on the LUT mapping; equiv --arch ice40 proves it
 bin/leeda fpga --no-reset --pcf examples/icebreaker.pcf --bin hello.bin examples/uart.lee   # "Hi from Lee!" on an iCEBreaker
+bin/leeda fpga --asc rf.asc examples/regfile.lee   # memories with synchronous reads become SB_RAM40_4K block RAM
 bin/leeda asic -o counter_sky130.v examples/counter.lee   # SKY130 standard cells (pdk/sky130hd), area
 bin/leeda gatesim sky130 examples/counter.lee # the tests on the cell netlist; equiv --arch sky130 proves it
 bin/leeda formal examples/fifo.lee            # prove the design's `always` properties (yosys k-induction), or a counterexample

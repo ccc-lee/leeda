@@ -5,6 +5,7 @@ import Std.HashMap
 import Leeda.Ir
 import Leeda.Sim
 import Leeda.Netlist
+import Leeda.Bram
 
 namespace Leeda.GateSim
 
@@ -13,6 +14,8 @@ structure GState where
   /-- flip-flop values by node id -/
   ffs : HashMap Nat Bool
   cycle : Nat
+  /-- block RAM words (`name[i]`), 0 until written -/
+  words : HashMap String Nat := HashMap.empty
 
 def GState.init (n : Netlist) : GState :=
   { inputs := HashMap.empty,
@@ -47,26 +50,39 @@ def lookup (n : Netlist) (name : String) : Option (List Nat) :=
     | some p => some p.2
     | none => (n.inputs.find? (fun p => p.1 == name)).map (fun p => p.2)
 
-def tickOnce (n : Netlist) (s : GState) : GState :=
+def portWord (n : Netlist) (vs : Array Bool) (name : String) : Nat :=
+  word vs (((n.outputs.find? (fun p => p.1 == name)).map (fun p => p.2)).getD [])
+
+/-- One clock edge of the block RAMs (`SB_RAM40_4K`, 256 × 16): each read
+port's data input takes the word before the edge, then the write. -/
+def ramEdge (n : Netlist) (vs : Array Bool) (rams : List Bram.Ram) (s : GState) : GState :=
+  rams.foldl (fun (st : GState) ram =>
+    let inputs := ram.reads.foldl (fun (acc : HashMap String Nat) rp =>
+      acc.insert rp.1 (s.words.getD (memKey ram.name (portWord n vs rp.2)) 0)) st.inputs
+    let words := if portWord n vs ram.we == 0 then st.words else
+      st.words.insert (memKey ram.name (portWord n vs ram.waddr)) (portWord n vs ram.wdata)
+    { st with inputs := inputs, words := words }) s
+
+def tickOnce (n : Netlist) (rams : List Bram.Ram) (s : GState) : GState :=
   let vs := values n s
   let ffs := (List.range n.nodes.size).foldl (fun (acc : HashMap Nat Bool) i =>
     match n.node i with
     | .dff _ _ _ d => acc.insert i (vs.getD d false)
     | _ => acc) s.ffs
-  { s with ffs := ffs, cycle := s.cycle + 1 }
+  ramEdge n vs rams { s with ffs := ffs, cycle := s.cycle + 1 }
 
-def tickN (n : Netlist) : Nat → GState → GState
+def tickN (n : Netlist) (rams : List Bram.Ram) : Nat → GState → GState
   | 0, s => s
-  | k + 1, s => tickN n k (tickOnce n s)
+  | k + 1, s => tickN n rams k (tickOnce n rams s)
 
 /-- Runs the test's actions on netlist `n`: the trace (`cycle name value`)
 and the errors, as `Test.run` gives them for the RTL. -/
-def run (n : Netlist) (t : Test) : List String × List String :=
+def run (n : Netlist) (rams : List Bram.Ram) (t : Test) : List String × List String :=
   let r := t.acts.foldl (fun (acc : GState × List String × List String) a =>
     let (s, tr, errs) := acc
     match a with
     | .poke name v => ({ s with inputs := s.inputs.insert name v }, tr, errs)
-    | .tick k => (tickN n k s, tr, errs)
+    | .tick k => (tickN n rams k s, tr, errs)
     | .expect name v =>
       match lookup n name with
       | some bs =>

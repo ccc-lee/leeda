@@ -204,7 +204,10 @@ def synthWith (share : Bool) (m : Module) : Netlist :=
           let key := memKey mem.name i
           let rw := mapN (fun (b : Nat) nl => nl.push (.dff key b false 0)) (List.range mem.width) a2.2
           (a2.1.insert key rw.1, { rw.2 with names := rw.2.names ++ [(key, rw.1)] })) acc
-      (r.1.insert mem.name (List.replicate mem.depth 0), r.2)) s2
+      let r2 := mem.reads.foldl (fun (a2 : HashMap String Bits × Netlist) rp =>
+          let rw := mapN (fun (b : Nat) nl => nl.push (.dff rp.1 b false 0)) (List.range mem.width) a2.2
+          (a2.1.insert rp.1 rw.1, { rw.2 with names := rw.2.names ++ [(rp.1, rw.1)] })) r
+      (r2.1.insert mem.name (List.replicate mem.depth 0), r2.2)) s2
   -- wires in order
   let s3 := m.wires.foldl (fun (acc : HashMap String Bits × Netlist) w =>
       let r := blast share acc.1 w.2 acc.2
@@ -231,6 +234,12 @@ def synthWith (share : Bool) (m : Module) : Netlist :=
             zip2 (fun m x y => m.mkMux we.1 x y) p.2.2 acc.1 we.2) (qs, nl2)
         (List.zip (List.enum qs) r.1).foldl (fun (nl3 : Netlist) (p : (Nat × Nat) × Nat) =>
             { nl3 with nodes := nl3.nodes.set! p.1.2 (.dff key p.1.1 false p.2) }) r.2) ports.2) n3
+  -- read ports: d = the word at the address
+  let n4 := m.mems.foldl (fun (nl : Netlist) mem =>
+      mem.reads.foldl (fun (nl2 : Netlist) rp =>
+        let d := blast share env (.memRead mem.name mem.width rp.2) nl2
+        (List.zip (List.enum (env.getD rp.1 [])) d.1).foldl (fun (nl3 : Netlist) (p : (Nat × Nat) × Nat) =>
+            { nl3 with nodes := nl3.nodes.set! p.1.2 (.dff rp.1 p.1.1 false p.2) }) d.2) nl) n4
   -- next values: d = rst ? init : next
   m.regs.foldl (fun (nl : Netlist) reg =>
       let r := blast share env reg.next nl

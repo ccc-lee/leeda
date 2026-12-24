@@ -199,6 +199,13 @@ def loadLib (args : List String) : IO (Option (String × List Liberty.Cell)) := 
       return none
     return some (p, cells)
 
+/-- The iCE40 mapping: block-RAM memories taken out first (`Bram.extract`),
+then the smallest of the synthesis variants, with `rst` tied low if `noReset`. -/
+def ice40Of (m : Module) (byDepth noReset carry : Bool) : Ice40.Mapped :=
+  let ex := Bram.extract m
+  let nets := if noReset then (Synth.variants ex.1).map (fun n => n.tie "rst" false) else Synth.variants ex.1
+  { Ice40.mapBest byDepth nets carry with rams := ex.2 }
+
 def asicOf (cells : List Liberty.Cell) (m : Module) : Option Asic.Mapped :=
   match Asic.mapBest cells (Synth.variants m) with
   | .ok x => some x
@@ -224,12 +231,12 @@ def cmdGatesim (tests : List (String × Test)) (args : List String) : IO Nat := 
     else
       let n0 := Synth.synth t.top
       let am : Option Asic.Mapped := if asic then asicOf cells t.top else none
-      let im := Ice40.mapBest true (Synth.variants t.top) true
+      let im := ice40Of t.top true false true
       let n := if flag ["ice40"] args then im.toNetlist else
         match am with
         | some x => x.toNetlist
         | none => n0
-      let r := GateSim.run n t
+      let r := GateSim.run n (if flag ["ice40"] args then im.rams else []) t
       if flag ["--trace"] args then
         for l in r.1 do
           IO.println l
@@ -258,7 +265,15 @@ def ice40Cells : String :=
   "module SB_DFFSR(output reg Q, input C, input R, input D);\n  always @(posedge C) if (R) Q <= 0; else Q <= D;\nendmodule\n" ++
   "module SB_DFFSS(output reg Q, input C, input S, input D);\n  always @(posedge C) if (S) Q <= 1; else Q <= D;\nendmodule\n" ++
   "module SB_DFFESR(output reg Q, input C, input E, input R, input D);\n  always @(posedge C) if (E) begin if (R) Q <= 0; else Q <= D; end\nendmodule\n" ++
-  "module SB_DFFESS(output reg Q, input C, input E, input S, input D);\n  always @(posedge C) if (E) begin if (S) Q <= 1; else Q <= D; end\nendmodule\n"
+  "module SB_DFFESS(output reg Q, input C, input E, input S, input D);\n  always @(posedge C) if (E) begin if (S) Q <= 1; else Q <= D; end\nendmodule\n" ++
+  -- block RAM, 256 × 16 mode only (what leeda uses); DEPTH (equiv only) leaves out words never written,
+  -- which read as 0; the read register powers up 0
+  "module SB_RAM40_4K(output reg [15:0] RDATA = 16'd0, input RCLK, input RCLKE, input RE, input [10:0] RADDR,\n" ++
+  "    input WCLK, input WCLKE, input WE, input [10:0] WADDR, input [15:0] MASK, input [15:0] WDATA);\n" ++
+  "  parameter READ_MODE = 0;\n  parameter WRITE_MODE = 0;\n  parameter DEPTH = 256;\n" ++
+  "  reg [15:0] mem [0:DEPTH-1];\n  integer i;\n  initial for (i = 0; i < DEPTH; i = i + 1) mem[i] = 16'd0;\n" ++
+  "  always @(posedge WCLK) if (WE && WCLKE && WADDR[7:0] < DEPTH) mem[WADDR[7:0]] <= (WDATA & ~MASK) | (mem[WADDR[7:0]] & MASK);\n" ++
+  "  always @(posedge RCLK) if (RE && RCLKE) RDATA <= (RADDR[7:0] < DEPTH) ? mem[RADDR[7:0]] : 16'd0;\nendmodule\n"
 
 /-- Reads the RTL as `gold` and the netlist as `gate` (with the iCE40 cell
 models when `cells.v` is in `dir`). -/
@@ -296,7 +311,7 @@ def runYosys (method top dir secs : String) (cells : String) : IO (Except IO.Err
 (`cells.v`) for the iCE40 mapping; Verilog with the Liberty library's cells. -/
 def gateLoad (top dir arch lib : String) : String :=
   let t := Verilog.ident top
-  let cells := "hierarchy -top " ++ t ++ "\nflatten\nprep -top " ++ t ++ "\n"
+  let cells := "hierarchy -top " ++ t ++ "\nflatten\nprep -top " ++ t ++ "\nmemory\nopt_clean\n"
   if arch == "ice40" then "read_json " ++ Path.join dir "gate.json" ++ "\nread_verilog " ++ Path.join dir "cells.v" ++ "\n" ++ cells
   else if arch == "sky130" then
     "read_liberty -ignore_miss_func " ++ lib ++ "\nread_verilog " ++ Path.join dir "gate.v" ++ "\n" ++ cells
@@ -323,7 +338,13 @@ def methodName (m : String) : String :=
 def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := do
   match ← checkedTop "equiv" mods args with
   | none => return 1
-  | some m =>
+  | some m0 =>
+    -- iCE40 with block RAMs: the mapping around them is proved against the RTL with the
+    -- memories taken out (their pins as ports); the extraction and the RAM model are
+    -- checked by simulation (gatesim ice40)
+    let ex := Bram.extract m0
+    let ramsOut := (opt ["--arch"] args) == some "ice40" && !ex.2.isEmpty && (opt ["--gate"] args).isNone
+    let m := if ramsOut then ex.1 else m0
     let stamp ← IO.monoNanosNow
     let tmp := (← IO.getEnv "TMPDIR").getD "/tmp"
     let dir := (opt ["--keep"] args).getD (Path.join tmp ("leeda-equiv-" ++ toString stamp))
@@ -348,7 +369,7 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
       let _ ← IO.Process.output { cmd := "cp", args := [g, Path.join dir "gate.json"] }
     | none =>
       if ice then
-        IO.writeFile (Path.join dir "gate.json") ((Ice40.mapBest true (Synth.variants m) true).jsonWith true)
+        IO.writeFile (Path.join dir "gate.json") ({ ice40Of m true false true with rams := [] }.jsonWith true)
       else if asic then IO.writeFile (Path.join dir "gate.v") ((asicMap.map (fun am => am.verilogWith true)).getD "")
       else IO.writeFile (Path.join dir "gate.json") (Yosys.json n)
     if ice then IO.writeFile (Path.join dir "cells.v") ice40Cells
@@ -379,7 +400,7 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
     -- equiv_induct proved the step; with initial values, prove the paired registers start equal too
     let regNames := m.regs.map (fun r => r.name)
     let gateRegs : List String :=
-      if ice then ((Ice40.mapBest true (Synth.variants m) true).regNets true).1.map (fun p => p.1)
+      if ice then ((ice40Of m true false true).regNets true).1.map (fun p => p.1)
       else if asic then ((asicMap.map (fun am => (am.regWires true).map (fun p => p.1))).getD [])
       else ((n.names.filter (fun p => !p.2.isEmpty && p.2.all (fun b => n.live.contains b || b < 2))).map (fun p => p.1))
     let paired := regNames.filter (fun r => gateRegs.contains r)
@@ -401,7 +422,8 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
       return 2
     | .ok o =>
       if o.exitCode == 0 then
-        let iceText := "iCE40 mapping (" ++ toString (Ice40.mapBest true (Synth.variants m) true).luts.length ++ " LUTs)"
+        let iceText := "iCE40 mapping (" ++ toString (ice40Of m true false true).luts.length ++ " LUTs" ++
+          (if ramsOut then ", block RAM pins as ports" else "") ++ ")"
         let netText := "netlist (" ++ toString n.prune.cellCount ++ " cells)"
         let asicText := match asicMap with
           | some am => "SKY130 mapping (" ++ toString (am.insts.length + am.ffs.length) ++ " cells)"
@@ -565,13 +587,14 @@ def cmdFpga (mods : List (String × Module)) (args : List String) : IO Nat := do
   | none => return 1
   | some m =>
     -- --no-reset: no reset pin, the flip-flops start from their initial values at power-up
-    let nets := if flag ["--no-reset"] args then (Synth.variants m).map (fun n => n.tie "rst" false) else Synth.variants m
-    let mp := Ice40.mapBest (!flag ["--area"] args) nets (!flag ["--no-carry"] args)
+    let mp := ice40Of m (!flag ["--area"] args) (flag ["--no-reset"] args) (!flag ["--no-carry"] args)
     let cellNames := (mp.ffs.map (fun f => f.cell)).eraseDups
     let ffText := ", ".intercalate (cellNames.map (fun c =>
       toString (mp.ffs.filter (fun f => f.cell == c)).length ++ " " ++ c))
     IO.println ("module " ++ m.name ++ ": " ++ toString mp.luts.length ++ " SB_LUT4" ++
       (if mp.carries.isEmpty then "" else ", " ++ toString mp.carries.length ++ " SB_CARRY") ++
+      (let b := mp.rams.foldl (fun acc r => acc + r.blocks) 0
+       if b == 0 then "" else ", " ++ toString b ++ " SB_RAM40_4K") ++
       (if ffText.isEmpty then "" else ", " ++ ffText) ++ ", LUT depth " ++ toString mp.depth)
     let stamp ← IO.monoNanosNow
     let tmp := (← IO.getEnv "TMPDIR").getD "/tmp"

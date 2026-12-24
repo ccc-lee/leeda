@@ -206,6 +206,17 @@ def mem (name : String) (depth n : Nat) : Build (Mem n) := do
 /-- The word at `addr`, in the same cycle (0 beyond the depth). -/
 def Mem.read {n k : Nat} (m : Mem n) (addr : Sig k) : Sig n := ⟨.memRead m.name n addr.e⟩
 
+/-- A synchronous read port: a signal that takes the word at `addr` at each
+clock edge (the word before that edge's write), starting at 0, not reset;
+a block RAM's read. -/
+def Mem.readSync {n k : Nat} (m : Mem n) (addr : Sig k) : Build (Sig n) := do
+  let s ← St.get
+  let count := ((s.mems.find? (fun mm => mm.name == m.name)).map (fun mm => mm.reads.length)).getD 0
+  let q := m.name ++ "_q" ++ toString count
+  St.set { s with mems := s.mems.map (fun mm =>
+    if mm.name == m.name then { mm with reads := mm.reads ++ [(q, addr.e)] } else mm) }
+  return ⟨.ref q n⟩
+
 /-- Writes `v` at `addr` on the clock edge when `en` is 1 (a write port; with
 several, a later one wins). -/
 def Mem.write {n k : Nat} (m : Mem n) (en : Sig 1) (addr : Sig k) (v : Sig n) : Build Unit :=

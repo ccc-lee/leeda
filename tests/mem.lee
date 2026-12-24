@@ -37,3 +37,43 @@ def twoPortsTest : Test := Test.build "twoports" twoPorts do
 -- the IR step agrees: word 1 after one edge
 #eval ((twoPorts.step [("a", 1), ("b", 1), ("ra", 1)] twoPorts.initState).2.find? (fun p => p.1 == "m[1]"))
 -- expect: some ("m[1]", 20)
+
+-- Synchronous read ports: the word before the edge's write, 0 at the start.
+def syncRead : Module := Module.build "syncread" do
+  let we ← input "we" 1
+  let a ← input "a" 3
+  let d ← input "d" 8
+  let m ← mem "m" 5 8
+  m.write we a d
+  let q ← m.readSync a
+  output "q" q
+
+def syncReadTest : Test := Test.build "syncread" syncRead do
+  poke "we" 1
+  poke "a" 2
+  poke "d" 7
+  expect "q" 0
+  tick
+  expect "q" 0            -- read and write of word 2 at one edge: the old word
+  poke "we" 0
+  tick
+  expect "q" 7
+  poke "a" 6              -- beyond the depth: 0
+  tick
+  expect "q" 0
+
+#eval (syncReadTest.run).errors
+-- expect: []
+
+#eval (GateSim.run (Synth.synth syncRead) [] syncReadTest).2
+-- expect: []
+
+-- on iCE40 it is a block RAM: the read port is an input, the write port and the address outputs;
+-- writes beyond the depth are dropped, so the unused words read as 0
+#eval ((Bram.extract syncRead).2.map (fun r => (r.name, r.blocks)), (Bram.extract syncRead).1.mems.length,
+  (Bram.extract syncRead).1.inputs.map (fun p => p.name))
+-- expect: ([("m", 1)], 0, ["we", "a", "d", "m_q0"])
+
+-- an asynchronous read keeps the memory in logic
+#eval (Bram.extract twoPorts).2.length
+-- expect: 0

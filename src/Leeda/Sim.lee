@@ -53,7 +53,7 @@ structure SimState where
 def SimState.init (m : Module) : SimState :=
   { inputs := HashMap.ofList (m.inputs.map (fun p => (p.name, 0))),
     regs := HashMap.ofList (m.regs.map (fun r => (r.name, trunc r.width r.init)) ++
-      m.mems.foldl (fun acc mem => acc ++ (List.range mem.depth).map (fun i => (memKey mem.name i, 0))) []),
+      m.mems.foldl (fun acc mem => acc ++ mem.initial) []),
     cycle := 0 }
 
 /-- Every named value in the current cycle: inputs, registers, wires, outputs. -/
@@ -78,7 +78,10 @@ def widthIn (m : Module) (name : String) : Option Nat :=
     | none =>
       match m.wires.find? (fun w => w.1 == name) with
       | some w => some w.2.width
-      | none => (m.outputs.find? (fun o => o.1 == name)).map (fun o => o.2.width)
+      | none =>
+        match m.outputs.find? (fun o => o.1 == name) with
+        | some o => some o.2.width
+        | none => (m.mems.find? (fun mem => mem.reads.any (fun r => r.1 == name))).map (fun mem => mem.width)
 
 /-- What a test run produced. -/
 structure SimResult where

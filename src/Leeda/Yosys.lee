@@ -87,7 +87,7 @@ def verilog (n : Netlist) : String :=
     | .or a b => some ("  wire n" ++ toString i ++ " = " ++ sigV a ++ " | " ++ sigV b ++ ";")
     | .xor a b => some ("  wire n" ++ toString i ++ " = " ++ sigV a ++ " ^ " ++ sigV b ++ ";")
     | .mux s a b => some ("  wire n" ++ toString i ++ " = " ++ sigV s ++ " ? " ++ sigV a ++ " : " ++ sigV b ++ ";")
-    | .dff _ _ ini d => some ("  reg n" ++ toString i ++ (if ini then " = 1'b1" else "") ++ ";\n  always @(posedge clk) n" ++
+    | .dff _ _ ini d => some ("  reg n" ++ toString i ++ (if ini then " = 1'b1" else " = 1'b0") ++ ";\n  always @(posedge clk) n" ++
         toString i ++ " <= " ++ sigV d ++ ";")
     | .const _ => none)
   let outs := n.outputs.map (fun p => "  assign " ++ Verilog.ident p.1 ++ " = " ++ catV p.2 ++ ";")
