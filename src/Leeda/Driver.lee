@@ -205,6 +205,7 @@ def cmdGatesim (tests : List (String × Test)) (args : List String) : IO Nat := 
 def ice40Cells : String :=
   "module SB_LUT4(output O, input I0, input I1, input I2, input I3);\n" ++
   "  parameter [15:0] LUT_INIT = 16'h0000;\n  assign O = LUT_INIT[{I3, I2, I1, I0}];\nendmodule\n" ++
+  "module SB_CARRY(output CO, input I0, input I1, input CI);\n  assign CO = (I0 & I1) | ((I0 | I1) & CI);\nendmodule\n" ++
   "module SB_DFF(output reg Q, input C, input D);\n  always @(posedge C) Q <= D;\nendmodule\n" ++
   "module SB_DFFE(output reg Q, input C, input E, input D);\n  always @(posedge C) if (E) Q <= D;\nendmodule\n" ++
   "module SB_DFFSR(output reg Q, input C, input R, input D);\n  always @(posedge C) if (R) Q <= 0; else Q <= D;\nendmodule\n" ++
@@ -325,11 +326,12 @@ def cmdFpga (mods : List (String × Module)) (args : List String) : IO Nat := do
   | none => return 1
   | some m =>
     let n := Synth.synth m
-    let mp := Ice40.mapWith (!flag ["--area"] args) n
+    let mp := Ice40.mapWith (!flag ["--area"] args) n (!flag ["--no-carry"] args)
     let cellNames := (mp.ffs.map (fun f => f.cell)).eraseDups
     let ffText := ", ".intercalate (cellNames.map (fun c =>
       toString (mp.ffs.filter (fun f => f.cell == c)).length ++ " " ++ c))
     IO.println ("module " ++ m.name ++ ": " ++ toString mp.luts.length ++ " SB_LUT4" ++
+      (if mp.carries.isEmpty then "" else ", " ++ toString mp.carries.length ++ " SB_CARRY") ++
       (if ffText.isEmpty then "" else ", " ++ ffText) ++ ", LUT depth " ++ toString mp.depth)
     let stamp ← IO.monoNanosNow
     let tmp := (← IO.getEnv "TMPDIR").getD "/tmp"

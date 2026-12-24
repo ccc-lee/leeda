@@ -24,6 +24,37 @@ def fanins : Node → List Nat
 
 def isGate (x : Node) : Bool := !(fanins x).isEmpty
 
+/-- An `SB_CARRY`: `co = I0·I1 + (I0 + I1)·CI`. -/
+structure Carry where
+  co : Nat
+  a : Nat
+  b : Nat
+  ci : Nat
+
+/-- `and r x` with `x = a ⊕ b`, in either operand order: the carry-in `r`. -/
+def propCarry (n : Netlist) (v a b : Nat) : Option Nat :=
+  let isX := fun (x : Nat) => match n.node x with
+    | .xor p q => (p == a && q == b) || (p == b && q == a)
+    | _ => false
+  match n.node v with
+  | .and r x => if isX x then some r else if isX r then some x else none
+  | _ => none
+
+/-- `g = a·b` and `w = ci·(a ⊕ b)`: the carry `g + w`. -/
+def genCarry (n : Netlist) (i g w : Nat) : Option Carry :=
+  match n.node g with
+  | .and a b => (propCarry n w a b).map (fun c => ({ co := i, a := a, b := b, ci := c } : Carry))
+  | _ => none
+
+/-- The full adder carry of `Gates.addc`: `co = a·b + ci·(a ⊕ b)`. -/
+def carryOf (n : Netlist) (i : Nat) : Option Carry :=
+  match n.node i with
+  | .or u v =>
+    match genCarry n i u v with
+    | some c => some c
+    | none => genCarry n i v u
+  | _ => none
+
 /-- Sorted union without duplicates; constants (0, 1) are never leaves. -/
 def insSorted (x : Nat) : List Nat → List Nat
   | [] => [x]
@@ -80,18 +111,32 @@ def fanouts (n : Netlist) (roots : List Nat) : Array Nat :=
   let a1 := n.nodes.foldl (fun (a : Array Nat) x => (fanins x).foldl bump a) a0
   roots.foldl bump a1
 
-def enumerate (n : Netlist) (fanout : Array Nat) (byDepth : Bool) : Cuts :=
+/-- A gate's cuts: merges of its fanins' cuts, best first. -/
+def gateCuts (acc : Cuts) (fanout : Array Nat) (byDepth : Bool) (forced : HashMap Nat (List Nat)) (fs : List Nat) : Cuts :=
+  let fanCuts : List (List (List Nat)) := fs.map (fun (f : Nat) =>
+    if f < 2 then ([[]] : List (List Nat)) else if forced.contains f then [[f]] else [f] :: acc.cuts.getD f [])
+  let cands := merge fanCuts
+  let key := cutKey byDepth acc fanout
+  let sorted := (cands.foldl (fun l c => insertCut key c l) []).take cutLimit
+  let best := sorted.headD []
+  { cuts := acc.cuts.push sorted, depth := acc.depth.push (cutDepth acc.depth best),
+    flow := acc.flow.push (cutFlow acc.flow fanout best) }
+
+def enumerate (n : Netlist) (fanout : Array Nat) (byDepth : Bool) (carries : HashMap Nat Carry)
+    (forced : HashMap Nat (List Nat)) : Cuts :=
   n.nodes.foldl (fun (acc : Cuts) x =>
     let i := acc.cuts.size
     let fs := fanins x
     if fs.isEmpty then { cuts := acc.cuts.push [[i]], depth := acc.depth.push 0, flow := acc.flow.push 0 } else
-    let fanCuts : List (List (List Nat)) := fs.map (fun (f : Nat) => if f < 2 then ([[]] : List (List Nat)) else [f] :: acc.cuts.getD f [])
-    let cands := merge fanCuts
-    let key := cutKey byDepth acc fanout
-    let sorted := (cands.foldl (fun l c => insertCut key c l) []).take cutLimit
-    let best := sorted.headD []
-    { cuts := acc.cuts.push sorted, depth := acc.depth.push (cutDepth acc.depth best),
-      flow := acc.flow.push (cutFlow acc.flow fanout best) })
+    match carries.get? i with
+    | some c =>
+      let d := Nat.max (acc.depth.getD c.a 0) (Nat.max (acc.depth.getD c.b 0) (acc.depth.getD c.ci 0))
+      { cuts := acc.cuts.push [[i]], depth := acc.depth.push d, flow := acc.flow.push 0 }
+    | none =>
+      match forced.get? i with
+      | some lv => { cuts := acc.cuts.push [lv], depth := acc.depth.push (cutDepth acc.depth lv),
+          flow := acc.flow.push (cutFlow acc.flow fanout lv) }
+      | none => gateCuts acc fanout byDepth forced fs)
     { cuts := Array.empty, depth := Array.empty, flow := Array.empty }
 
 /-- The value of node `i` when the leaves have the values `leafVal` gives. -/
@@ -145,6 +190,7 @@ structure Mapped where
   net : Netlist
   luts : List Lut
   ffs : List Ff
+  carries : List Carry
   depth : Nat
 
 /-- The reset node `rst`'s id. -/
@@ -180,20 +226,98 @@ def classify (r : Nat) (q d : Nat) (n : Netlist) : Ff × Netlist :=
     ({ q := q, d := v, en := some eo.1, rs := rs, rst := r }, eo.2)
   | _ => ({ q := q, d := d1, en := none, rs := rs, rst := r }, n)
 
-/-- Covers the netlist: LUTs for the gates the outputs and flip-flops need. -/
-partial def cover (n : Netlist) (cs : Cuts) : List Nat → HashMap Nat Bool → List Lut → List Lut
+/-- Covers the netlist: LUTs and carries for the gates the outputs and flip-flops need. -/
+partial def cover (n : Netlist) (cs : Cuts) (carries : HashMap Nat Carry) :
+    List Nat → HashMap Nat Bool → List Lut × List Carry → List Lut × List Carry
   | [], _, acc => acc
   | i :: rest, seen, acc =>
-    if seen.contains i || !(isGate (n.node i)) then cover n cs rest seen acc else
-    let leaves := (cs.cuts.getD i []).headD []
-    cover n cs (leaves ++ rest) (seen.insert i true) ({ out := i, ins := leaves, init := lutInit n i leaves } :: acc)
+    if seen.contains i || !(isGate (n.node i)) then cover n cs carries rest seen acc else
+    match carries.get? i with
+    | some c => cover n cs carries ([c.a, c.b, c.ci] ++ rest) (seen.insert i true) (acc.1, c :: acc.2)
+    | none =>
+      let leaves := (cs.cuts.getD i []).headD []
+      cover n cs carries (leaves ++ rest) (seen.insert i true)
+        ({ out := i, ins := leaves, init := lutInit n i leaves } :: acc.1, acc.2)
+
+/-- Whether every path from `i` back to the inputs meets `leaves` (or a
+constant) within `fuel` gates: a LUT's cone is small, so running out means no. -/
+def isCutF (n : Netlist) (leaves : List Nat) : Nat → Nat → Bool
+  | 0, i => i < 2 || leaves.contains i
+  | fuel + 1, i => i < 2 || leaves.contains i ||
+    (let fs := fanins (n.node i)
+     !fs.isEmpty && fs.all (isCutF n leaves fuel))
+
+def isCut (n : Netlist) (leaves : List Nat) (i : Nat) : Bool := isCutF n leaves 8 i
+
+/-- The inverter input of `x`, or `x`. -/
+def thruNot (n : Netlist) (x : Nat) : Nat :=
+  match n.node x with
+  | .not a => a
+  | _ => x
+
+/-- Orders a LUT's inputs as nextpnr packs a LUT with a carry: `I1 = a`,
+`I2 = b`, `I3 = CI`. A LUT that reads the input of an inverter feeding the
+carry is re-cut on the inverter's output, so the two share their nets. -/
+def packOrder (n : Netlist) (cs : List Carry) (l : Lut) : Lut :=
+  let matches := fun (c : Carry) =>
+    [c.a, c.b, c.ci].all (fun x => l.ins.contains x || l.ins.contains (thruNot n x))
+  match cs.find? (fun c => matches c && c.a != c.b) with
+  | none => l
+  | some c =>
+    let core := [c.a, c.b, c.ci].filter (fun x => x >= 2)
+    let used := [c.a, c.b, c.ci, thruNot n c.a, thruNot n c.b, thruNot n c.ci]
+    let other := l.ins.filter (fun x => !used.contains x)
+    if other.length + core.length > 4 || !isCut n (other ++ core) l.out then l else
+    let pad := fun (x : Nat) => if x < 2 then 0 else x
+    let ins := [other.headD 0, pad c.a, pad c.b, pad c.ci]
+    { l with ins := ins, init := lutInit n l.out ins }
 
 def addFf (r q d : Nat) (acc : List Ff × Netlist) : List Ff × Netlist :=
   let c := classify r q d acc.2
   (acc.1 ++ [c.1], c.2)
 
-/-- Maps the netlist; `byDepth`: least LUT depth first, else least area. -/
-def mapWith (byDepth : Bool) (n0 : Netlist) : Mapped :=
+/-- The gates by kind and operands: `x a b` (a < b) for xor, `n a` for not. -/
+def gateIndex (n : Netlist) : HashMap String Nat :=
+  (List.range n.nodes.size).foldl (fun (h : HashMap String Nat) i =>
+    match n.node i with
+    | .xor a b => h.insert ("x " ++ toString (Nat.min a b) ++ " " ++ toString (Nat.max a b)) i
+    | .not a => h.insert ("n " ++ toString a) i
+    | _ => h) HashMap.empty
+
+def xorKey (a b : Nat) : String := "x " ++ toString (Nat.min a b) ++ " " ++ toString (Nat.max a b)
+
+/-- The sum bit next to a carry: `a ⊕ b ⊕ ci` (`a ⊕ b` when ci = 0, its not when ci = 1). -/
+def sumOf (n : Netlist) (gi : HashMap String Nat) (c : Carry) : Option Nat :=
+  match gi.get? (xorKey c.a c.b) with
+  | none => none
+  | some x =>
+    if c.ci == 0 then some x
+    else if c.ci == 1 then gi.get? ("n " ++ toString x)
+    else gi.get? (xorKey x c.ci)
+
+/-- One mapping pass with the given carries: LUTs (inputs ordered for
+packing), the carries used, and the cuts. -/
+def mapPass (n : Netlist) (roots : List Nat) (fo : Array Nat) (byDepth : Bool) (carries : HashMap Nat Carry) :
+    List Lut × List Carry × Cuts :=
+  let gi := gateIndex n
+  let forced := carries.fold (fun (h : HashMap Nat (List Nat)) _ c =>
+    match sumOf n gi c with
+    | some sn => h.insert sn (union [c.a, c.b] [c.ci])
+    | none => h) HashMap.empty
+  let cs := enumerate n fo byDepth carries forced
+  let cv := cover n cs carries roots HashMap.empty ([], [])
+  let used := cv.2.reverse
+  (cv.1.reverse.map (packOrder n used), used, cs)
+
+def padC (x : Nat) : Nat := if x < 2 then 0 else x
+
+/-- Whether a LUT sits in the carry's logic cell (`I1 = a`, `I2 = b`, `I3 = CI`). -/
+def packedWith (c : Carry) (l : Lut) : Bool :=
+  l.ins.getD 1 0 == padC c.a && l.ins.getD 2 0 == padC c.b && l.ins.getD 3 0 == padC c.ci
+
+/-- Maps the netlist; `byDepth`: least LUT depth first, else least area;
+`carry`: adders on `SB_CARRY` chains. -/
+def mapWith (byDepth : Bool) (n0 : Netlist) (carry : Bool) : Mapped :=
   let live := n0.live
   let r := rstId n0
   let ffr := (List.range n0.nodes.size).foldl (fun (acc : List Ff × Netlist) i =>
@@ -206,12 +330,32 @@ def mapWith (byDepth : Bool) (n0 : Netlist) : Mapped :=
     ffs.foldl (fun (acc : List Nat) f => acc ++ [f.d] ++ (match f.en with
       | some e => [e]
       | none => [])) []
-  let cs := enumerate n (fanouts n roots) byDepth
-  let luts := cover n cs roots HashMap.empty []
+  let found : HashMap Nat Carry := if !carry then HashMap.empty else
+    (List.range n.nodes.size).foldl (fun (h : HashMap Nat Carry) i =>
+      match carryOf n i with
+      | some c => h.insert i c
+      | none => h) HashMap.empty
+  -- a chain's first bit, with the carry-in folded away: a·b (ci = 0) or a + b (ci = 1)
+  let found := found.fold (fun (h : HashMap Nat Carry) _ c =>
+    if h.contains c.ci then h else
+    match n.node c.ci with
+    | .and x y => h.insert c.ci { co := c.ci, a := x, b := y, ci := 0 }
+    | .or x y => h.insert c.ci { co := c.ci, a := x, b := y, ci := 1 }
+    | _ => h) found
+  let fo := fanouts n roots
+  let p1 := mapPass n roots fo byDepth found
+  -- a carry no LUT packs with (a comparator's: only the carry out is used)
+  -- costs a cell of its own and an inverter: map those as LUTs instead
+  let paired := p1.2.1.filter (fun c => p1.1.any (fun l => packedWith c l))
+  let keep := paired.foldl (fun (h : HashMap Nat Carry) c => h.insert c.co c) HashMap.empty
+  let p2 := if paired.length == p1.2.1.length then p1 else mapPass n roots fo byDepth keep
+  let luts := p2.1
+  let used := p2.2.1
+  let cs := p2.2.2
   let depth := luts.foldl (fun m l => Nat.max m (cs.depth.getD l.out 0)) 0
-  { net := n, luts := luts.reverse, ffs := ffs, depth := depth }
+  { net := n, luts := luts, ffs := ffs, carries := used, depth := depth }
 
-def map (n : Netlist) : Mapped := mapWith true n
+def map (n : Netlist) : Mapped := mapWith true n true
 
 def Mapped.dffs (m : Mapped) : List Ff := m.ffs
 
@@ -233,15 +377,31 @@ def lutGates (ins : List Nat) (init : Nat) (n : Netlist) : Nat × Netlist :=
   let r := ins.foldl (fun (acc : List Nat × Netlist) s => muxPairs s acc.1 acc.2) (leaves, n)
   (r.1.headD 0, r.2)
 
-/-- The mapped design as a gate netlist: each LUT rebuilt from its INIT, so
-simulating it checks the LUT functions the mapping computed. -/
+def lutCell (l : Lut) : Nat × Option Lut × Option Carry := (l.out, some l, none)
+def carryCell (c : Carry) : Nat × Option Lut × Option Carry := (c.co, none, some c)
+
+/-- The mapped design as a gate netlist: each LUT rebuilt from its INIT and
+each carry from its formula, so simulating it checks what the mapping computed.
+Cells are rebuilt in the order of their output node (the netlist's topological order). -/
 def Mapped.toNetlist (m : Mapped) : Netlist :=
-  -- new ids: inputs and flip-flops keep theirs; LUT outputs get fresh nodes
   let base := { m.net with hash := HashMap.empty }
-  let r := m.luts.foldl (fun (acc : Netlist × HashMap Nat Nat) l =>
-      let ins := l.ins.map (fun x => acc.2.getD x x)
-      let g := lutGates ins l.init acc.1
-      (g.2, acc.2.insert l.out g.1)) (base, HashMap.empty)
+  let cells : List (Nat × Option Lut × Option Carry) :=
+    (m.luts.map lutCell ++ m.carries.map carryCell).mergeSort (fun x y => x.1 ≤ y.1)
+  let r := cells.foldl (fun (acc : Netlist × HashMap Nat Nat) cell =>
+      let rn := fun (x : Nat) => acc.2.getD x x
+      match cell.2 with
+      | (some l, _) =>
+        let g := lutGates (l.ins.map rn) l.init acc.1
+        (g.2, acc.2.insert l.out g.1)
+      | (_, some c) =>
+        let a := rn c.a
+        let b := rn c.b
+        let g1 := acc.1.mkAnd a b
+        let g2 := g1.2.mkOr a b
+        let g3 := g2.2.mkAnd g2.1 (rn c.ci)
+        let g4 := g3.2.mkOr g1.1 g3.1
+        (g4.2, acc.2.insert c.co g4.1)
+      | _ => acc) (base, HashMap.empty)
   let ren := fun (x : Nat) => r.2.getD x x
   -- each flip-flop's input as the cell computes it (Lattice semantics)
   let n2 := m.ffs.foldl (fun (nl : Netlist) f =>
@@ -288,13 +448,20 @@ def dffJ (clk : Nat) (f : Ff) : String :=
   "          \"connections\": {" ++ ", ".intercalate (pins.map (fun p => Yosys.jstr p.1 ++ ": " ++ Yosys.bitsJ [p.2.2])) ++
   "}\n        }"
 
+def carryJ (c : Carry) : String :=
+  "        " ++ Yosys.jstr ("carry" ++ toString c.co) ++ ": {\n          \"hide_name\": 0,\n          \"type\": \"SB_CARRY\",\n" ++
+  "          \"parameters\": {},\n          \"attributes\": {},\n" ++
+  "          \"port_directions\": {\"I0\": \"input\", \"I1\": \"input\", \"CI\": \"input\", \"CO\": \"output\"},\n" ++
+  "          \"connections\": {\"I0\": " ++ Yosys.bitsJ [c.a] ++ ", \"I1\": " ++ Yosys.bitsJ [c.b] ++
+  ", \"CI\": " ++ Yosys.bitsJ [c.ci] ++ ", \"CO\": " ++ Yosys.bitsJ [c.co] ++ "}\n        }"
+
 /-- The mapped design as yosys JSON with iCE40 cells. -/
 def Mapped.json (m : Mapped) : String :=
   let n := m.net
   let clk := n.nodes.size
   let ports := [Yosys.portJ "clk" "input" [clk]] ++ n.inputs.map (fun p => Yosys.portJ p.1 "input" p.2) ++
     n.outputs.map (fun p => Yosys.portJ p.1 "output" p.2)
-  let cells := m.luts.map lutJ ++ m.ffs.map (dffJ clk)
+  let cells := m.luts.map lutJ ++ m.carries.map carryJ ++ m.ffs.map (dffJ clk)
   -- registers keep their names (yosys pairs them with the RTL's in `equiv_make`)
   let ffIds := m.ffs.map (fun f => f.q)
   let portNames := ["clk"] ++ n.inputs.map (fun p => p.1) ++ n.outputs.map (fun p => p.1)
