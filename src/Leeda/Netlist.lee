@@ -206,4 +206,92 @@ def Netlist.zeroInits (n : Netlist) : Netlist :=
   let rl := fun (l : List (String × List Nat)) => l.map (fun p => (p.1, p.2.map rn))
   { nl with inputs := rl n.inputs, outputs := rl n.outputs, names := rl n.names }
 
+/-- `b` if node `x` is `b ⊕ y` (either side), with the other side `y`. -/
+def Netlist.xorWith (n : Netlist) (x b : Nat) : Option Nat :=
+  match n.node x with
+  | .xor p q => if p == b then some q else if q == b then some p else none
+  | _ => none
+
+/-- A mux rebuilt: `s ? b ⊕ y : b` is `b ⊕ (s ∧ y)` and `s ? b : b ⊕ y` is
+`b ⊕ (¬s ∧ y)`: a register's hold path around an adder becomes a gated
+carry, which standard cells make with fewer cells than a mux. -/
+def Netlist.mkMuxXor (n : Netlist) (s a b : Nat) : Nat × Netlist :=
+  match n.xorWith a b with
+  | some y =>
+    let g := n.mkAnd s y
+    g.2.mkXor b g.1
+  | none =>
+    match n.xorWith b a with
+    | some y =>
+      let ns := n.mkNot s
+      let g := ns.2.mkAnd ns.1 y
+      g.2.mkXor a g.1
+    | none => n.mkMux s a b
+
+/-- One node of `muxToXor`'s rebuild. -/
+def muxXorStep (n : Netlist) (acc : Netlist × HashMap Nat Nat) (i : Nat) : Netlist × HashMap Nat Nat :=
+  let nl := acc.1
+  let rn := fun (x : Nat) => acc.2.getD x x
+  let put := fun (r : Nat × Netlist) => (r.2, acc.2.insert i r.1)
+  match n.node i with
+  | .const _ => acc
+  | .input p b => put (nl.push (.input p b))
+  | .not a => put (nl.mkNot (rn a))
+  | .and a b => put (nl.mkAnd (rn a) (rn b))
+  | .or a b => put (nl.mkOr (rn a) (rn b))
+  | .xor a b => put (nl.mkXor (rn a) (rn b))
+  | .mux s a b => put (nl.mkMuxXor (rn s) (rn a) (rn b))
+  | .dff nm b ini d => put (nl.push (.dff nm b ini d))
+
+/-- The netlist with `mkMuxXor`'s rewrite applied everywhere. -/
+def Netlist.muxToXor (n : Netlist) : Netlist :=
+  let r := (List.range n.nodes.size).foldl (muxXorStep n) (Netlist.empty n.name, HashMap.empty)
+  let rn := fun (x : Nat) => r.2.getD x x
+  let nodes := (List.range r.1.nodes.size).foldl (fun (arr : Array Node) i =>
+    match r.1.node i with
+    | .dff nm b ini d => arr.set! i (.dff nm b ini (rn d))
+    | _ => arr) r.1.nodes
+  let rl := fun (l : List (String × List Nat)) => l.map (fun p => (p.1, p.2.map rn))
+  { r.1 with nodes := nodes, inputs := rl n.inputs, outputs := rl n.outputs, names := rl n.names }
+
+/-- One node of `lower`'s rebuild. -/
+def lowerStep (xorOk muxOk : Bool) (n : Netlist) (acc : Netlist × HashMap Nat Nat) (i : Nat) : Netlist × HashMap Nat Nat :=
+  let nl := acc.1
+  let rn := fun (x : Nat) => acc.2.getD x x
+  let put := fun (r : Nat × Netlist) => (r.2, acc.2.insert i r.1)
+  match n.node i with
+  | .const _ => acc
+  | .input p b => put (nl.push (.input p b))
+  | .not a => put (nl.mkNot (rn a))
+  | .and a b => put (nl.mkAnd (rn a) (rn b))
+  | .or a b => put (nl.mkOr (rn a) (rn b))
+  | .xor a b =>
+    if xorOk then put (nl.mkXor (rn a) (rn b)) else
+    -- a ⊕ b = (a ∨ b) ∧ ¬(a ∧ b)
+    let o := nl.mkOr (rn a) (rn b)
+    let g := o.2.mkAnd (rn a) (rn b)
+    let ng := g.2.mkNot g.1
+    put (ng.2.mkAnd o.1 ng.1)
+  | .mux s a b =>
+    if muxOk then put (nl.mkMux (rn s) (rn a) (rn b)) else
+    -- s ? a : b = (s ∧ a) ∨ (¬s ∧ b)
+    let t := nl.mkAnd (rn s) (rn a)
+    let ns := t.2.mkNot (rn s)
+    let e := ns.2.mkAnd ns.1 (rn b)
+    put (e.2.mkOr t.1 e.1)
+  | .dff nm b ini d => put (nl.push (.dff nm b ini d))
+
+/-- The netlist with xor and mux gates made of and, or and not where a cell
+library has no cell for them. -/
+def Netlist.lower (n : Netlist) (xorOk muxOk : Bool) : Netlist :=
+  if xorOk && muxOk then n else
+  let r := (List.range n.nodes.size).foldl (lowerStep xorOk muxOk n) (Netlist.empty n.name, HashMap.empty)
+  let rn := fun (x : Nat) => r.2.getD x x
+  let nodes := (List.range r.1.nodes.size).foldl (fun (arr : Array Node) i =>
+    match r.1.node i with
+    | .dff nm b ini d => arr.set! i (.dff nm b ini (rn d))
+    | _ => arr) r.1.nodes
+  let rl := fun (l : List (String × List Nat)) => l.map (fun p => (p.1, p.2.map rn))
+  { r.1 with nodes := nodes, inputs := rl n.inputs, outputs := rl n.outputs, names := rl n.names }
+
 end Leeda

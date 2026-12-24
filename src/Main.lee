@@ -19,6 +19,7 @@ def commands : List (String × String) := [
     "            --arch ice40 (check the LUT mapping)"),
   ("fpga", "iCE40: LUT mapping; -o OUT.json, --asc OUT.asc / --bin OUT.bin (nextpnr-ice40, icepack), --pcf PINS.pcf,\n" ++
     "            --device up5k --package sg48, --seed N, --area (area flow first: fewer LUTs, maybe more levels), --no-carry, -v"),
+  ("asic", "standard cells (SKY130 hd): -o OUT.v, --lib FILE.lib; `gatesim sky130`, `equiv --arch sky130`"),
   ("serve", "the web UI on http://127.0.0.1:8137/ (--port N, --open); no design file"),
   ("help", "this text")]
 

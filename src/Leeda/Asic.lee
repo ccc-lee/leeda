@@ -1,0 +1,309 @@
+/-! ASIC technology mapping: the gate netlist covered by a Liberty library's
+standard cells. Every cut of at most 4 leaves (the cut enumeration of the
+LUT mapper) has a truth table; a cell matches it when the cell's function,
+under some assignment of the leaves to its pins, has that table. Mapping
+tracks both polarities of every node: a cell may read a leaf inverted and
+may compute a node's complement, and an inverter turns one polarity into
+the other; so the library's inverting cells (nand, nor, aoi, oai) serve.
+Each node polarity takes the implementation of least area flow; the outputs
+and flip-flop inputs are covered from there. Flip-flops become the
+library's plain D flip-flop. -/
+import Std.HashMap
+import Leeda.Netlist
+import Leeda.Liberty
+import Leeda.Ice40
+import Leeda.Verilog
+
+namespace Leeda.Asic
+
+
+/-- A cell for a function: the cell, and for each of its pins (in the cell's
+order) which cut leaf drives it. -/
+structure Match where
+  cell : Liberty.Cell
+  pins : List Nat
+
+/-- All orderings of a list. -/
+partial def perms : List Nat → List (List Nat)
+  | [] => [[]]
+  | xs => xs.foldl (fun acc x => acc ++ (perms (xs.filter (· != x))).map (x :: ·)) []
+
+/-- The table of `f` (over `k` pins) seen from the leaves when pin `i` is
+driven by leaf `σ[i]`. -/
+def permTable (k f : Nat) (σ : List Nat) : Nat :=
+  (List.range (2 ^ k)).foldl (fun acc r =>
+    -- the pins' row: pin i takes leaf σ[i]'s bit of r
+    let pr := (List.range k).foldl (fun a i => if (r / 2 ^ (σ.getD i 0)) % 2 == 1 then a + 2 ^ i else a) 0
+    if (f / 2 ^ pr) % 2 == 1 then acc + 2 ^ r else acc) 0
+
+def key (k t : Nat) : Nat := k * 2 ^ 16 + t
+
+/-- The library's combinational cells by the tables they make, the smallest
+cell for each. -/
+def matchTable (cells : List Liberty.Cell) : HashMap Nat Match :=
+  cells.foldl (fun (h : HashMap Nat Match) c =>
+    let k := c.inputs.length
+    if c.ff.isSome || k == 0 || k > 4 then h else
+    (perms (List.range k)).foldl (fun (h2 : HashMap Nat Match) σ =>
+      let kk := key k (permTable k c.table σ)
+      match h2.get? kk with
+      | some m => if m.cell.area ≤ c.area then h2 else h2.insert kk { cell := c, pins := σ }
+      | none => h2.insert kk { cell := c, pins := σ }) h) HashMap.empty
+
+/-- A cut's table over its `k` leaves (the first `2^k` rows of the LUT table). -/
+def cutTable (n : Netlist) (i : Nat) (leaves : List Nat) : Nat :=
+  Ice40.lutInit n i leaves % 2 ^ (2 ^ leaves.length)
+
+/-- A signal: a node, or its complement (`true`). -/
+abbrev Sig := Nat × Bool
+
+def sigKey (x : Sig) : Nat := 2 * x.1 + (if x.2 then 1 else 0)
+
+/-- How one polarity of a node is made: a cell whose pins read the given
+signals, or (`cell = none`) an inverter on the node's other polarity. -/
+structure Impl where
+  cost : Nat
+  cell : Option Liberty.Cell
+  ins : List Sig
+
+/-- The table `t` of `k` inputs with the inputs in `mask` complemented. -/
+def flipInputs (k t mask : Nat) : Nat :=
+  (List.range (2 ^ k)).foldl (fun acc r => if (t / 2 ^ (r ^^^ mask)) % 2 == 1 then acc + 2 ^ r else acc) 0
+
+structure State where
+  cuts : Array (List (List Nat))
+  pos : Array (Option Impl)
+  neg : Array (Option Impl)
+
+def cutLimit : Nat := 10
+
+/-- The area flow of reading signal `(l, inverted)`. -/
+def sigFlow (st : State) (fanout : Array Nat) (invArea : Nat) (l : Nat) (inv : Bool) : Nat :=
+  let own := match (if inv then st.neg else st.pos).getD l none with
+    | some im => im.cost
+    | none => if inv then invArea else 0
+  own / Nat.max 1 (fanout.getD l 1)
+
+def better (a b : Option Impl) : Option Impl :=
+  match a, b with
+  | some x, some y => if y.cost < x.cost then some y else some x
+  | some x, none => some x
+  | none, y => y
+
+/-- The best implementations of node `i` from one cut, both polarities. -/
+def fromCut (n : Netlist) (lib : HashMap Nat Match) (fanout : Array Nat) (invArea : Nat) (st : State) (i : Nat)
+    (c : List Nat) : Option Impl × Option Impl :=
+  let k := c.length
+  let t := cutTable n i c
+  (List.range (2 ^ k)).foldl (fun (acc : Option Impl × Option Impl) mask =>
+    let tm := flipInputs k t mask
+    let inv := fun (j : Nat) => (mask / 2 ^ j) % 2 == 1
+    let leafCost := (List.range k).foldl (fun a j => a + sigFlow st fanout invArea (c.getD j 0) (inv j)) 0
+    let mk := fun (mm : Match) => some ({ cost := mm.cell.area + leafCost, cell := some mm.cell,
+      ins := mm.pins.map (fun j => ((c.getD j 0, inv j) : Sig)) } : Impl)
+    let p := match lib.get? (key k tm) with
+      | some mm => mk mm
+      | none => none
+    let q := match lib.get? (key k (Liberty.fullTable k - tm)) with
+      | some mm => mk mm
+      | none => none
+    (better acc.1 p, better acc.2 q)) (none, none)
+
+/-- A cut's rank among the node's cuts: its best cost. -/
+def rank (im : Option Impl × Option Impl) : Nat :=
+  match better im.1 im.2 with
+  | some x => x.cost
+  | none => 1000000000
+
+def nodeStep (n : Netlist) (lib : HashMap Nat Match) (fanout : Array Nat) (invArea : Nat) (st : State) (i : Nat)
+    (fs : List Nat) : State :=
+  let fanCuts : List (List (List Nat)) := fs.map (fun (f : Nat) =>
+    if f < 2 then ([[]] : List (List Nat)) else [f] :: st.cuts.getD f [])
+  let cands : List (List Nat) := Ice40.merge fanCuts
+  let scored : List (List Nat × (Option Impl × Option Impl)) :=
+    cands.map (fun c => (c, fromCut n lib fanout invArea st i c))
+  let kept := (scored.mergeSort (fun a b => rank a.2 ≤ rank b.2)).take cutLimit
+  let p0 := kept.foldl (fun (a : Option Impl) x => better a x.2.1) none
+  let q0 := kept.foldl (fun (a : Option Impl) x => better a x.2.2) none
+  -- an inverter on the other polarity, when cheaper
+  let viaInv := fun (o : Option Impl) (neg : Bool) => o.map (fun x =>
+    ({ cost := x.cost + invArea, cell := none, ins := [(i, neg)] } : Impl))
+  let p := match p0, q0 with
+    | some x, some y => if y.cost + invArea < x.cost then viaInv q0 true else p0
+    | none, _ => viaInv q0 true
+    | _, _ => p0
+  let q := match p0, q0 with
+    | some x, some y => if x.cost + invArea < y.cost then viaInv p0 false else q0
+    | _, none => viaInv p0 false
+    | _, _ => q0
+  { cuts := st.cuts.push (kept.map (fun x => x.1)), pos := st.pos.push p, neg := st.neg.push q }
+
+def enumerate (n : Netlist) (lib : HashMap Nat Match) (fanout : Array Nat) (invArea : Nat) : State :=
+  n.nodes.foldl (fun (st : State) x =>
+    let i := st.cuts.size
+    let fs := Ice40.fanins x
+    if fs.isEmpty then { cuts := st.cuts.push [[i]], pos := st.pos.push none, neg := st.neg.push none }
+    else nodeStep n lib fanout invArea st i fs)
+    { cuts := Array.empty, pos := Array.empty, neg := Array.empty }
+
+/-- A placed cell: the signal it drives, the cell, the signal on each pin. -/
+structure Inst where
+  out : Sig
+  cell : Liberty.Cell
+  ins : List Sig
+
+/-- Covers from the roots; `.error` names a node no cell makes. -/
+partial def cover (n : Netlist) (st : State) (invCell : Liberty.Cell) :
+    List Sig → HashMap Nat Bool → List Inst → Except Nat (List Inst)
+  | [], _, acc => .ok acc
+  | x :: rest, seen, acc =>
+    if seen.contains (sigKey x) || x.1 < 2 then cover n st invCell rest seen acc else
+    let seen2 := seen.insert (sigKey x) true
+    if !(Ice40.isGate (n.node x.1)) then
+      -- an input or flip-flop: its complement needs an inverter
+      if x.2 then cover n st invCell rest seen2 ({ out := x, cell := invCell, ins := [(x.1, false)] } :: acc)
+      else cover n st invCell rest seen2 acc
+    else
+    match (if x.2 then st.neg else st.pos).getD x.1 none with
+    | none => .error x.1
+    | some im =>
+      let cell := im.cell.getD invCell
+      cover n st invCell (im.ins ++ rest) seen2 ({ out := x, cell := cell, ins := im.ins } :: acc)
+
+/-- Nodes the cover builds in both polarities, each from its own cells. -/
+def doubled (insts : List Inst) : List Nat :=
+  let made := insts.filter (fun x => !(x.ins.any (fun s => s.1 == x.out.1)))
+  let posSet := (made.filter (fun x => !x.out.2)).foldl (fun (h : HashMap Nat Bool) x => h.insert x.out.1 true) HashMap.empty
+  ((made.filter (fun x => x.out.2)).filter (fun x => posSet.contains x.out.1)).map (fun x => x.out.1)
+
+/-- Makes the dearer polarity of node `i` an inverter of the other. -/
+def shareNode (st : State) (invArea : Nat) (i : Nat) : State :=
+  match st.pos.getD i none, st.neg.getD i none with
+  | some p, some q =>
+    if p.cost ≤ q.cost then
+      { st with neg := st.neg.set! i (some { cost := p.cost + invArea, cell := none, ins := [(i, false)] }) }
+    else { st with pos := st.pos.set! i (some { cost := q.cost + invArea, cell := none, ins := [(i, true)] }) }
+  | _, _ => st
+
+/-- Covers, then rebuilds a node needed in both polarities as one cell and
+an inverter (area flow counts each polarity's cone once, so the first cover
+can build a cone twice); a few rounds. -/
+def coverShared (n : Netlist) (st : State) (invCell : Liberty.Cell) (roots : List Sig) : Nat → Except Nat (List Inst)
+  | 0 => cover n st invCell roots HashMap.empty []
+  | k + 1 =>
+    match cover n st invCell roots HashMap.empty [] with
+    | .error i => .error i
+    | .ok insts =>
+      let d := doubled insts
+      if d.isEmpty then .ok insts
+      else coverShared n (d.foldl (fun t i => shareNode t invCell.area i) st) invCell roots k
+
+structure Mapped where
+  net : Netlist
+  insts : List Inst
+  /-- the flip-flops: node, data input -/
+  ffs : List (Nat × Nat)
+  ffCell : Liberty.Cell
+  /-- total cell area, 10⁻⁴ µm² -/
+  area : Nat
+
+def Mapped.cellCounts (m : Mapped) : List (String × Nat) :=
+  let names := (m.insts.map (fun i => i.cell.name)) ++ m.ffs.map (fun _ => m.ffCell.name)
+  let uniq := names.eraseDups
+  (uniq.map (fun c => (c, (names.filter (· == c)).length))).mergeSort (fun a b => a.1 ≤ b.1)
+
+def isPlainFf (c : Liberty.Cell) : Bool :=
+  match c.ff with
+  | some (clk, d) => c.inputs.length == 2 && clk == "CLK" && d == "D"
+  | none => false
+
+/-- Maps a netlist (flip-flops first made to start at 0: an ASIC flip-flop has
+no initial value, so `rst` sets it, and the check starts from 0). -/
+def map (cells : List Liberty.Cell) (n0 : Netlist) : Except String Mapped :=
+  let lib := matchTable cells
+  -- xor and mux in any polarity of inputs and output, as one cell
+  let has := fun (k t : Nat) => (List.range (2 ^ k)).any (fun mask =>
+    let tm := flipInputs k t mask
+    lib.contains (key k tm) || lib.contains (key k (Liberty.fullTable k - tm)))
+  let n := (n0.zeroInits.muxToXor).lower (has 2 6) (has 3 202)
+  let live := n.live
+  match cells.find? isPlainFf, lib.get? (key 1 1) with
+  | none, _ => .error "the library has no plain D flip-flop (clocked_on CLK, next_state D, no reset)"
+  | _, none => .error "the library has no inverter"
+  | some ffCell, some invM =>
+    let ffs := (List.range n.nodes.size).filterMap (fun i =>
+      match n.node i with
+      | .dff _ _ _ d => if live.contains i then some (i, d) else none
+      | _ => none)
+    let roots := n.outputs.foldl (fun (acc : List Nat) o => acc ++ o.2) [] ++ ffs.map (fun f => f.2)
+    let st := enumerate n lib (Ice40.fanouts n roots) invM.cell.area
+    match coverShared n st invM.cell (roots.map (fun r => ((r, false) : Sig))) 4 with
+    | .error i => .error ("no cell computes node " ++ toString i)
+    | .ok insts =>
+      let area := insts.foldl (fun a x => a + x.cell.area) 0 + ffs.length * ffCell.area
+      .ok { net := n, insts := insts, ffs := ffs, ffCell := ffCell, area := area }
+
+/-- `12345678` (10⁻⁴ µm²) as `1234.5678`. -/
+def areaText (a : Nat) : String :=
+  toString (a / 10000) ++ "." ++ String.leftpad 4 '0' (toString (a % 10000))
+
+-- ---- back to gates (gatesim sky130) ----
+
+/-- Instances in an order where each comes after what it reads: by node, and
+an inverter of a node's other polarity after that polarity. -/
+def instOrder (x : Inst) : Nat :=
+  2 * x.out.1 + (if x.ins.any (fun s => s.1 == x.out.1) then 1 else 0)
+
+/-- The mapped design as a gate netlist: each instance rebuilt from its
+cell's own function over the signals on its pins, so simulating it checks
+the cells and their wiring. -/
+def Mapped.toNetlist (m : Mapped) : Netlist :=
+  let base := { m.net with hash := HashMap.empty }
+  let sorted := m.insts.mergeSort (fun a b => instOrder a ≤ instOrder b)
+  let r := sorted.foldl (fun (acc : Netlist × HashMap Nat Nat) x =>
+      let rn := fun (s : Sig) => acc.2.getD (sigKey s) s.1
+      let g := Ice40.lutGates (x.ins.map rn) x.cell.table acc.1
+      (g.2, acc.2.insert (sigKey x.out) g.1)) (base, HashMap.empty)
+  let ren := fun (x : Nat) => r.2.getD (sigKey (x, false)) x
+  let n2 := m.ffs.foldl (fun (nl : Netlist) f =>
+      match nl.node f.1 with
+      | .dff nm b ini _ => { nl with nodes := nl.nodes.set! f.1 (.dff nm b ini (ren f.2)) }
+      | _ => nl) r.1
+  { n2 with outputs := n2.outputs.map (fun o => (o.1, o.2.map ren)),
+    names := n2.names.map (fun o => (o.1, o.2.map ren)) }
+
+-- ---- Verilog with the library's cells ----
+
+def sigV (i : Nat) : String := if i == 0 then "1'b0" else if i == 1 then "1'b1" else "n" ++ toString i
+
+def sigS (x : Sig) : String :=
+  if x.1 < 2 then (if (x.1 == 1) != x.2 then "1'b1" else "1'b0") else sigV x.1 ++ (if x.2 then "_n" else "")
+
+/-- The mapped design as structural Verilog: one instance per cell. -/
+def Mapped.verilog (m : Mapped) : String :=
+  let n := m.net
+  let ports := ["input clk"] ++ n.inputs.map (fun p => "input " ++ Verilog.range p.2.length ++ Verilog.ident p.1) ++
+    n.outputs.map (fun p => "output " ++ Verilog.range p.2.length ++ Verilog.ident p.1)
+  let inWires := n.inputs.foldl (fun (acc : List String) p =>
+    acc ++ (List.enum p.2).map (fun q => "  wire n" ++ toString q.2 ++ " = " ++ Verilog.ident p.1 ++
+      (if p.2.length == 1 then "" else "[" ++ toString q.1 ++ "]") ++ ";")) []
+  let decl := (m.insts.map (fun x => "  wire " ++ sigS x.out ++ ";")) ++ m.ffs.map (fun f => "  wire n" ++ toString f.1 ++ ";")
+  let pinText := fun (pins : List (String × Sig)) => ", ".intercalate (pins.map (fun p => "." ++ p.1 ++ "(" ++ sigS p.2 ++ ")"))
+  let cells := m.insts.map (fun x =>
+    "  " ++ x.cell.name ++ " g" ++ sigS x.out ++ " (" ++ pinText ((x.cell.inputs.zip x.ins) ++ [(x.cell.output, x.out)]) ++ ");")
+  let flops := m.ffs.map (fun f =>
+    "  " ++ m.ffCell.name ++ " ff" ++ toString f.1 ++ " (" ++ pinText [("CLK", (0, false)), ("D", (f.2, false)), (m.ffCell.output, (f.1, false))] ++ ");")
+  let flops2 := flops.map (fun l => l.replace ".CLK(1'b0)" ".CLK(clk)")
+  let catV := fun (bs : List Nat) => match bs with
+    | [b] => sigV b
+    | _ => "{" ++ ", ".intercalate (bs.reverse.map sigV) ++ "}"
+  let outs := n.outputs.map (fun p => "  assign " ++ Verilog.ident p.1 ++ " = " ++ catV p.2 ++ ";")
+  -- registers keep their names (yosys pairs them with the RTL's in `equiv_make`)
+  let ffIds := m.ffs.map (fun f => f.1)
+  let portNames := n.inputs.map (fun p => p.1) ++ n.outputs.map (fun p => p.1) ++ ["clk"]
+  let regs := (n.names.filter (fun p => !portNames.contains p.1 && !p.2.isEmpty && p.2.all (fun b => ffIds.contains b))).map
+    (fun p => "  wire " ++ Verilog.range p.2.length ++ Verilog.ident p.1 ++ " = " ++ catV p.2 ++ ";")
+  "module " ++ Verilog.ident n.name ++ "(" ++ ", ".intercalate ports ++ ");\n" ++
+    String.join ((inWires ++ decl ++ cells ++ flops2 ++ regs ++ outs).map (fun l => l ++ "\n")) ++ "endmodule\n"
+
+end Leeda.Asic

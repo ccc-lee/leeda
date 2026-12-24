@@ -8,6 +8,8 @@ import Leeda.Synth
 import Leeda.Yosys
 import Leeda.GateSim
 import Leeda.Ice40
+import Leeda.Liberty
+import Leeda.Asic
 
 namespace Leeda.Driver
 
@@ -169,12 +171,42 @@ def checkedTop (cmd : String) (mods : List (String × Module)) (args : List Stri
       IO.eprintln ("error: " ++ e)
     return (if errs.isEmpty then some m else none)
 
+/-- The Liberty library: `--lib FILE`, else leeda's SKY130 hd subset. -/
+def libPath (args : List String) : IO String := do
+  match opt ["--lib"] args with
+  | some p => return p
+  | none =>
+    let h := (← IO.getEnv "LEEDA_HOME").getD "."
+    return Path.join (Path.join (Path.join h "pdk") "sky130hd") "sky130_fd_sc_hd__tt_025C_1v80.lib"
+
+def loadLib (args : List String) : IO (Option (String × List Liberty.Cell)) := do
+  let p ← libPath args
+  match ← IO.FS.readFile p with
+  | .error e =>
+    IO.eprintln ("leeda: cannot read the cell library " ++ p ++ ": " ++ toString e)
+    return none
+  | .ok t =>
+    let cells := Liberty.parse t
+    if cells.isEmpty then
+      IO.eprintln ("leeda: no usable cells in " ++ p)
+      return none
+    return some (p, cells)
+
+def asicOf (cells : List Liberty.Cell) (n : Netlist) : Option Asic.Mapped :=
+  match Asic.map cells n with
+  | .ok x => some x
+  | .error _ => none
+
 def cmdGatesim (tests : List (String × Test)) (args : List String) : IO Nat := do
   let wanted := opts ["--test"] args
   let sel := if wanted.isEmpty then tests else tests.filter (fun t => wanted.contains t.1)
   if sel.isEmpty then
     IO.eprintln "leeda gatesim: no tests"
     return 1
+  let asic := flag ["sky130"] args
+  let libInfo ← if asic then loadLib args else pure none
+  if asic && libInfo.isNone then return 2
+  let cells := (libInfo.map (fun p => p.2)).getD []
   let mut failed := 0
   for (name, t) in sel do
     let errs := problems t.top
@@ -184,7 +216,11 @@ def cmdGatesim (tests : List (String × Test)) (args : List String) : IO Nat := 
       failed := failed + 1
     else
       let n0 := Synth.synth t.top
-      let n := if flag ["ice40"] args then (Ice40.map n0).toNetlist else n0
+      let am : Option Asic.Mapped := if asic then asicOf cells n0 else none
+      let n := if flag ["ice40"] args then (Ice40.map n0).toNetlist else
+        match am with
+        | some x => x.toNetlist
+        | none => n0
       let r := GateSim.run n t
       if flag ["--trace"] args then
         for l in r.1 do
@@ -192,7 +228,10 @@ def cmdGatesim (tests : List (String × Test)) (args : List String) : IO Nat := 
       if r.2.isEmpty then
         let lutText := "the iCE40 LUT netlist (" ++ toString (Ice40.map n0).luts.length ++ " LUTs)"
         let gateText := "the netlist (" ++ toString n.prune.cellCount ++ " cells)"
-        let what := if flag ["ice40"] args then lutText else gateText
+        let cellText := match am with
+          | some x => "the SKY130 netlist (" ++ toString (x.insts.length + x.ffs.length) ++ " cells)"
+          | none => gateText
+        let what := if flag ["ice40"] args then lutText else if asic then cellText else gateText
         IO.println ("test " ++ name ++ ": ok on " ++ what)
       else
         IO.println ("test " ++ name ++ ": FAILED on the netlist")
@@ -215,12 +254,10 @@ def ice40Cells : String :=
 
 /-- Reads the RTL as `gold` and the netlist as `gate` (with the iCE40 cell
 models when `cells.v` is in `dir`). -/
-def loadBoth (top dir : String) (cells : Bool) : String :=
+def loadBoth (top dir : String) (gate : String) : String :=
   let t := Verilog.ident top
   "read_verilog " ++ Path.join dir "gold.v" ++ "\nprep -top " ++ t ++ "\nrename " ++ t ++ " gold\ndesign -stash gold\n" ++
-  "read_json " ++ Path.join dir "gate.json" ++ "\n" ++
-  (if cells then "read_verilog " ++ Path.join dir "cells.v" ++ "\nhierarchy -top " ++ t ++ "\nflatten\nprep -top " ++ t ++ "\n" else "") ++
-  "rename " ++ t ++ " gate\ndesign -stash gate\n" ++
+  gate ++ "rename " ++ t ++ " gate\ndesign -stash gate\n" ++
   "design -copy-from gold -as gold gold\ndesign -copy-from gate -as gate gate\n"
 
 /-- `induct`: yosys pairs the signals by name (`equiv_make`) and proves each
@@ -229,7 +266,7 @@ pair by induction (`equiv_induct`): fast when the registers correspond.
 all-zero state (`sat -tempinduct`, after the reset the states are reachable);
 slower, but it also finishes on designs that are hard for `equiv_induct`
 (multipliers). -/
-def equivScript (method top dir : String) (cells : Bool) : String :=
+def equivScript (method top dir : String) (cells : String) : String :=
   if method == "sat" then
     loadBoth top dir cells ++ "miter -equiv -flatten -make_assert gold gate miter\nhierarchy -top miter\nasync2sync\n" ++
       "sat -verify -prove-asserts -tempinduct -set-init-zero -seq 1 miter\n"
@@ -238,7 +275,7 @@ def equivScript (method top dir : String) (cells : Bool) : String :=
       "equiv_status -assert\n"
 
 /-- Runs one method: 0 proven, 1 refuted or failed, 124 timeout. -/
-def runYosys (method top dir secs : String) (cells : Bool) : IO (Except IO.Error IO.Process.Output) := do
+def runYosys (method top dir secs : String) (cells : String) : IO (Except IO.Error IO.Process.Output) := do
   let script := Path.join dir ("equiv_" ++ method ++ ".ys")
   IO.writeFile script (equivScript method top dir cells)
   match ← IO.Process.output { cmd := "yosys", args := ["-q", "-s", script],
@@ -246,6 +283,16 @@ def runYosys (method top dir secs : String) (cells : Bool) : IO (Except IO.Error
   | .error e => return .error e
   -- killed at the time limit (137): report it as a timeout
   | .ok o => return .ok (if o.exitCode == 137 then { o with exitCode := 124 } else o)
+
+/-- How yosys reads the gate side: a netlist JSON; with cell models
+(`cells.v`) for the iCE40 mapping; Verilog with the Liberty library's cells. -/
+def gateLoad (top dir arch lib : String) : String :=
+  let t := Verilog.ident top
+  let cells := "hierarchy -top " ++ t ++ "\nflatten\nprep -top " ++ t ++ "\n"
+  if arch == "ice40" then "read_json " ++ Path.join dir "gate.json" ++ "\nread_verilog " ++ Path.join dir "cells.v" ++ "\n" ++ cells
+  else if arch == "sky130" then
+    "read_liberty -ignore_miss_func " ++ lib ++ "\nread_verilog " ++ Path.join dir "gate.v" ++ "\n" ++ cells
+  else "read_json " ++ Path.join dir "gate.json" ++ "\n"
 
 def methodName (m : String) : String :=
   if m == "sat" then "yosys sat -tempinduct" else "yosys equiv_induct"
@@ -259,7 +306,18 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
     let dir := (opt ["--keep"] args).getD (Path.join tmp ("leeda-equiv-" ++ toString stamp))
     let _ ← IO.FS.createDirAll dir
     let n := Synth.synth m
-    let ice := (opt ["--arch"] args) == some "ice40"
+    let arch := (opt ["--arch"] args).getD ""
+    let ice := arch == "ice40"
+    let asic := arch == "sky130"
+    let libInfo ← if asic then loadLib args else pure none
+    if asic && libInfo.isNone then return 2
+    let lib := (libInfo.map (fun p => p.1)).getD ""
+    let asicMap : Option Asic.Mapped := match libInfo with
+      | some p => asicOf p.2 n
+      | none => none
+    if asic && asicMap.isNone then
+      IO.eprintln "leeda equiv: the design does not map to the library's cells"
+      return 1
     IO.writeFile (Path.join dir "gold.v") (Verilog.module m)
     match opt ["--gate"] args with
     | some g =>
@@ -268,8 +326,10 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
     | none =>
       if ice then
         IO.writeFile (Path.join dir "gate.json") (Ice40.map n).json
+      else if asic then IO.writeFile (Path.join dir "gate.v") ((asicMap.map (fun am => am.verilog)).getD "")
       else IO.writeFile (Path.join dir "gate.json") (Yosys.json n)
     if ice then IO.writeFile (Path.join dir "cells.v") ice40Cells
+    let load := gateLoad m.name dir arch lib
     let method := (opt ["--method"] args).getD "auto"
     let secs := (opt ["--timeout"] args).getD "120"
     -- equiv_induct proves the induction step only: it takes the paired registers
@@ -285,12 +345,12 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
     -- auto: equiv_induct for a short while; if it times out or cannot prove it, sat -tempinduct
     let first := if method == "auto" then (if inits then "sat" else "induct") else method
     let firstSecs := if method == "auto" && first == "induct" then "20" else secs
-    let r1 ← runYosys first m.name dir firstSecs ice
+    let r1 ← runYosys first m.name dir firstSecs load
     let retry := match r1 with
       | .ok o => method == "auto" && first == "induct" && o.exitCode != 0
       | .error _ => false
     let used := if retry then "sat" else first
-    let r ← if retry then runYosys "sat" m.name dir secs ice else pure r1
+    let r ← if retry then runYosys "sat" m.name dir secs load else pure r1
     if (opt ["--keep"] args).isNone then
       let _ ← IO.FS.removeAll dir
     match r with
@@ -301,9 +361,12 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
       if o.exitCode == 0 then
         let iceText := "iCE40 mapping (" ++ toString (Ice40.map n).luts.length ++ " LUTs)"
         let netText := "netlist (" ++ toString n.prune.cellCount ++ " cells)"
+        let asicText := match asicMap with
+          | some am => "SKY130 mapping (" ++ toString (am.insts.length + am.ffs.length) ++ " cells)"
+          | none => ""
         let what := match opt ["--gate"] args with
           | some g => g
-          | none => if ice then iceText else netText
+          | none => if ice then iceText else if asic then asicText else netText
         IO.println ("module " ++ m.name ++ ": " ++ what ++ " is equivalent to the RTL (" ++ methodName used ++ ")")
         return 0
       if o.exitCode == 124 then
@@ -313,6 +376,27 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
       IO.print o.stdout
       IO.print o.stderr
       return 1
+
+/-- `leeda asic`: maps the design to the Liberty library's cells. -/
+def cmdAsic (mods : List (String × Module)) (args : List String) : IO Nat := do
+  match ← checkedTop "asic" mods args with
+  | none => return 1
+  | some m =>
+    match ← loadLib args with
+    | none => return 2
+    | some (path, cells) =>
+      match Asic.map cells (Synth.synth m) with
+      | .error e =>
+        IO.eprintln ("leeda asic: " ++ e)
+        return 1
+      | .ok am =>
+        IO.println ("module " ++ m.name ++ ": " ++ toString (am.insts.length + am.ffs.length) ++ " cells, area " ++
+          Asic.areaText am.area ++ " µm² (" ++ Path.stem path ++ ")")
+        for c in am.cellCounts do
+          IO.println ("  " ++ String.rightpad 28 ' ' c.1 ++ String.leftpad 6 ' ' (toString c.2))
+        match opt ["-o", "--verilog"] args with
+        | some p => return (if (← writeOut p am.verilog) then 0 else 1)
+        | none => return 0
 
 /-- Runs a tool, printing its output when it fails (or always with `verbose`). -/
 def tool (cmd : String) (args : List String) (verbose : Bool) : IO (Option IO.Process.Output) := do
@@ -399,6 +483,7 @@ def main (mods : List (String × Module)) (tests : List (String × Test)) : IO U
     else if cmd == "gatesim" then cmdGatesim tests rest
     else if cmd == "equiv" then cmdEquiv mods rest
     else if cmd == "fpga" then cmdFpga mods rest
+    else if cmd == "asic" then cmdAsic mods rest
     else do
       IO.eprintln usage
       pure 2

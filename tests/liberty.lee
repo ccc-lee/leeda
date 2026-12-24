@@ -1,0 +1,67 @@
+-- Liberty functions as truth tables (input i is bit i of the row), the
+-- cells of a small library, and standard-cell mapping on it.
+import Leeda
+open Leeda
+
+#eval Liberty.table ["A", "B"] "(!A) | (!B)"
+-- expect: some 7
+
+#eval Liberty.table ["A1", "A2", "B1"] "(!A1&!B1) | (!A2&!B1)"
+-- expect: some 7
+
+#eval Liberty.table ["A0", "A1", "S"] "(A0&!S) | (A1&S)"
+-- expect: some 202
+
+#eval Liberty.table ["A", "B"] "A ^ B'"
+-- expect: some 9
+
+#eval Liberty.table ["A", "B"] "A B + !A"
+-- expect: some 13
+
+#eval Liberty.table ["A"] "(B)"
+-- expect: none
+
+def lib : String := "library (tiny) {
+  cell (\"inv\") {
+    area : 3.75;
+    pin (\"A\") { direction : \"input\"; }
+    pin (\"Y\") { direction : \"output\"; function : \"(!A)\"; }
+  }
+  cell (\"nand2\") {
+    area : 3.75;
+    pin (\"A\") { direction : \"input\"; }
+    pin (\"B\") { direction : \"input\"; }
+    pin (\"Y\") {
+      direction : \"output\";
+      function : \"(!A) | (!B)\";
+      timing () { related_pin : \"A\"; }
+    }
+  }
+  cell (\"dff\") {
+    area : 20.0192;
+    ff (\"IQ\", \"IQN\") { clocked_on : \"CLK\"; next_state : \"D\"; }
+    pin (\"CLK\") { direction : \"input\"; }
+    pin (\"D\") { direction : \"input\"; }
+    pin (\"Q\") { direction : \"output\"; function : \"IQ\"; }
+  }
+}
+"
+
+#eval (Liberty.parse lib).map (fun c => (c.name, c.area, c.inputs, c.table))
+-- expect: [("inv", 37500, ["A"], 1), ("nand2", 37500, ["A", "B"], 7), ("dff", 200192, ["CLK", "D"], 0)]
+
+-- every gate from nand2 and inv: a ⊕ b and a register
+def x2 : Module := Module.build "x2" do
+  let a ← input "a" 1
+  let b ← input "b" 1
+  let r ← reg "r" 1 0
+  r <== a ^^^ b
+  output "y" r
+
+def x2Cells : List (String × Nat) :=
+  match Asic.map (Liberty.parse lib) (Synth.synth x2) with
+  | .ok m => m.cellCounts
+  | .error e => [(e, 0)]
+
+#eval x2Cells
+-- expect: [("dff", 1), ("inv", 5), ("nand2", 4)]

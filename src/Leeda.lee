@@ -9,4 +9,6 @@ import Leeda.Synth
 import Leeda.Yosys
 import Leeda.GateSim
 import Leeda.Ice40
+import Leeda.Liberty
+import Leeda.Asic
 import Leeda.Driver

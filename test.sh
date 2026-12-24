@@ -7,6 +7,7 @@
 #   netlist  the netlist's structural Verilog under iverilog prints the same trace
 #   equiv    yosys proves the netlist equal to the RTL (equiv_induct, else sat -tempinduct)
 #   ice40sim the tests on the iCE40 LUT mapping;  ice40eq  yosys proves the mapping equal to the RTL
+#   asicsim, asiceq  the same for the SKY130 standard-cell mapping (yosys reads the Liberty file)
 # then the counter through nextpnr-ice40 and icepack.
 # LEE: the lee executable (default: lee on PATH). --quick: skip gatesim.
 set -e
@@ -43,10 +44,12 @@ for f in examples/*.lee; do
   fi
   [ $quick = 1 ] || check "$n" gatesim bin/leeda gatesim "$f"
   [ $quick = 1 ] || check "$n" ice40sim bin/leeda gatesim ice40 "$f"
+  [ $quick = 1 ] || check "$n" asicsim bin/leeda gatesim sky130 "$f"
   if have yosys; then
     check "$n" readback yosys -q -p "read_json $out/$n.json; hierarchy -check -auto-top; check -assert"
     check "$n" equiv bin/leeda equiv "$f"
     check "$n" ice40eq bin/leeda equiv --arch ice40 "$f"
+    check "$n" asiceq bin/leeda equiv --arch sky130 "$f"
   fi
   echo
 done

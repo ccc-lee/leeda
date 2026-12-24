@@ -28,13 +28,17 @@ bin/leeda verilog -o counter.v examples/counter.lee   # word-level Verilog; --tb
 bin/leeda synth -o counter.json --verilog counter_net.v examples/counter.lee   # gate netlist
 bin/leeda gatesim examples/counter.lee        # the tests on the netlist
 bin/leeda equiv examples/mac.lee             # yosys proves the netlist equal to the RTL
+bin/leeda fpga --asc c.asc --bin c.bin examples/counter.lee   # iCE40: LUT4 / carry / DFF mapping, nextpnr-ice40, icepack
+bin/leeda gatesim ice40 examples/counter.lee  # the tests on the LUT mapping; equiv --arch ice40 proves it
+bin/leeda asic -o counter_sky130.v examples/counter.lee   # SKY130 standard cells (pdk/sky130hd), area
+bin/leeda gatesim sky130 examples/counter.lee # the tests on the cell netlist; equiv --arch sky130 proves it
 bin/leeda list examples/alu.lee
 bin/leeda check examples/alu.lee
 ./test.sh                                     # unit tests + every example (simulator vs iverilog)
 ```
 
 Needs Lee (`LEE=/path/to/lee`, default `lee` on `PATH`; tested with the version `./test.sh` prints) and,
-for the cross-checks, iverilog (later: yosys, nextpnr-ice40).
+for the cross-checks and the FPGA flow, iverilog, yosys, nextpnr-ice40 and icepack.
 
 ## 網頁介面
 

@@ -1,0 +1,204 @@
+/-! Reading a Liberty standard-cell library: each cell's area, pins and the
+Boolean function of its output (as a truth table), and its flip-flop if it
+has one. Only what technology mapping needs; timing tables are skipped. -/
+import Std.HashMap
+
+namespace Leeda.Liberty
+
+/-- A cell: area in 10⁻⁴ µm², input pins in file order, one output pin, the
+output's truth table over the inputs (input `i` is bit `i` of the row
+number), and for a flip-flop its clock and data pins. -/
+structure Cell where
+  name : String
+  area : Nat
+  inputs : List String
+  output : String
+  table : Nat
+  /-- `(clocked_on, next_state)` of the cell's `ff` group -/
+  ff : Option (String × String)
+  /-- the output's function as written (`IQ` for a flip-flop) -/
+  func : String
+  deriving Inhabited
+
+-- ---- truth tables of functions ----
+
+/-- The truth table of input `i` among `k` (rows `0 … 2^k - 1`). -/
+def varTable (k i : Nat) : Nat :=
+  (List.range (2 ^ k)).foldl (fun acc r => if (r / 2 ^ i) % 2 == 1 then acc + 2 ^ r else acc) 0
+
+def fullTable (k : Nat) : Nat := 2 ^ (2 ^ k) - 1
+
+inductive Tok where
+  | ident (s : String)
+  | op (c : Char)
+  deriving BEq, Inhabited
+
+def isIdentChar (c : Char) : Bool := c.isAlphanum || c == '_' || c == '[' || c == ']'
+
+/-- Tokens of a function: names, `! ' & * | + ^ ( )`, constants `0`/`1` as names. -/
+partial def tokens : List Char → List Tok → List Tok
+  | [], acc => acc.reverse
+  | c :: cs, acc =>
+    if c == ' ' || c == '\t' then tokens cs acc
+    else if isIdentChar c then
+      let name := (c :: cs).takeWhile isIdentChar
+      tokens ((c :: cs).drop name.length) (.ident (String.ofList name) :: acc)
+    else tokens cs (.op c :: acc)
+
+def precOf (c : Char) : Nat :=
+  if c == '|' || c == '+' then 1 else if c == '^' then 2 else if c == '&' || c == '*' then 3 else 0
+
+/-- Precedence climbing over the tokens, computing truth tables directly:
+`lhs = none` parses an operand, `some t` extends `t` with operators of
+precedence at least `minPrec`. Returns the table and the rest. -/
+partial def parseP (pins : List String) (k minPrec : Nat) (lhs : Option Nat) (ts : List Tok) : Option (Nat × List Tok) :=
+  match lhs with
+  | none =>
+    match ts with
+    | .op '!' :: rest =>
+      match parseP pins k 4 none rest with
+      | some r => parseP pins k minPrec (some (fullTable k - r.1)) r.2
+      | none => none
+    | .op '(' :: rest =>
+      match parseP pins k 0 none rest with
+      | some (t, .op ')' :: rest2) => parseP pins k minPrec (some t) rest2
+      | _ => none
+    | .ident s :: rest =>
+      let t := if s == "0" then some 0 else if s == "1" then some (fullTable k) else
+        (pins.findIdx? (fun p => p == s)).map (varTable k)
+      t.bind (fun t => parseP pins k minPrec (some t) rest)
+    | _ => none
+  | some t =>
+    match ts with
+    | .op '\'' :: rest => parseP pins k minPrec (some (fullTable k - t)) rest
+    | .op c :: rest =>
+      let p := precOf c
+      if p == 0 || p < minPrec then some (t, ts) else
+      match parseP pins k (p + 1) none rest with
+      | none => none
+      | some (r, rest2) =>
+        let v := if p == 1 then t ||| r else if p == 2 then t ^^^ r else t &&& r
+        parseP pins k minPrec (some v) rest2
+    -- two operands side by side: Liberty's implicit and
+    | .ident _ :: _ =>
+      if 3 < minPrec then some (t, ts) else
+      match parseP pins k 4 none ts with
+      | none => none
+      | some (r, rest2) => parseP pins k minPrec (some (t &&& r)) rest2
+    | [] => some (t, [])
+
+/-- The truth table of a function over `pins` (`none` if it does not parse
+or names another pin). -/
+def table (pins : List String) (f : String) : Option Nat :=
+  match parseP pins pins.length 0 none (tokens f.toList []) with
+  | some (t, []) => some t
+  | _ => none
+
+-- ---- the file ----
+
+/-- The quoted or bare argument of `name ("arg")` / `name (arg)`. -/
+def groupArg (line : String) : String :=
+  match line.indexOf? "(" with
+  | none => ""
+  | some i =>
+    let rest := line.drop (i + 1)
+    let inner := match rest.indexOf? ")" with
+      | some j => rest.take j
+      | none => rest
+    ((inner.splitOn ",").headD "").trim.replace "\"" ""
+
+/-- The value of `name : value ;`. -/
+def attrValue (line : String) : String :=
+  match line.indexOf? ":" with
+  | none => ""
+  | some i => (((line.drop (i + 1)).replace ";" "").trim).replace "\"" ""
+
+def attrName (line : String) : String :=
+  ((line.takeWhile (fun c => c != ':' && c != '(' && c != '{')).trim)
+
+/-- `5.0048` µm² as 50048 (10⁻⁴ µm²). -/
+def areaOf (s : String) : Nat :=
+  match s.splitOn "." with
+  | [i] => i.toNat?.getD 0 * 10000
+  | i :: f :: _ => i.toNat?.getD 0 * 10000 + ((f ++ "0000").take 4).toNat?.getD 0
+  | [] => 0
+
+def count (s : String) (c : Char) : Nat := s.data.foldl (fun n x => if x == c then n + 1 else n) 0
+
+/-- What is being read: the cell so far, the pin being read, the depth of
+the cell's and pin's groups. -/
+structure Scan where
+  depth : Nat := 0
+  cells : List Cell := []
+  cell : Option Cell := none
+  cellDepth : Nat := 0
+  pin : String := ""
+  pinDir : String := ""
+  pinFunc : String := ""
+  pinDepth : Nat := 0
+  inFf : Bool := false
+  ffDepth : Nat := 0
+  ffClock : String := ""
+  ffNext : String := ""
+  /-- inputs and (output, function) of the current cell -/
+  ins : List String := []
+  outs : List (String × String) := []
+
+/-- Closes the current cell: its output function as a truth table. -/
+def finishCell (s : Scan) : Scan :=
+  match s.cell with
+  | none => s
+  | some c =>
+    match s.outs with
+    | [(o, f)] =>
+      let ins := s.ins
+      let ff := if s.ffClock.isEmpty then none else some (s.ffClock, s.ffNext)
+      let t := if ff.isSome then some 0 else table ins f
+      match t with
+      | some tt =>
+        { s with cell := none, cells := { c with inputs := ins, output := o, table := tt, ff := ff, func := f } :: s.cells }
+      | none => { s with cell := none }
+    | _ => { s with cell := none }
+
+/-- Closes the current pin: an input, or an output with its function. -/
+def closePin (s : Scan) : Scan :=
+  let t :=
+    if s.pinDir == "input" then { s with ins := s.ins ++ [s.pin] }
+    else if s.pinDir == "output" then { s with outs := s.outs ++ [(s.pin, s.pinFunc)] }
+    else s
+  { t with pin := "" }
+
+def scanLine (s : Scan) (raw : String) : Scan :=
+  let line := raw.trim
+  let name := attrName line
+  let opens := count line '{'
+  let closes := count line '}'
+  let s1 : Scan :=
+    if opens > 0 && name == "cell" then
+      { s with cell := some { name := groupArg line, area := 0, inputs := [], output := "", table := 0, ff := none, func := "" },
+        cellDepth := s.depth + 1, ins := [], outs := [], ffClock := "", ffNext := "", pin := "" }
+    else if s.cell.isNone then s
+    else if opens > 0 && name == "pin" then
+      { s with pin := groupArg line, pinDir := "", pinFunc := "", pinDepth := s.depth + 1 }
+    else if opens > 0 && name == "ff" then { s with inFf := true, ffDepth := s.depth + 1 }
+    else if name == "area" && s.depth == s.cellDepth then
+      { s with cell := s.cell.map (fun c => { c with area := areaOf (attrValue line) }) }
+    else if !s.pin.isEmpty && s.depth == s.pinDepth && name == "direction" then { s with pinDir := attrValue line }
+    else if !s.pin.isEmpty && s.depth == s.pinDepth && name == "function" then { s with pinFunc := attrValue line }
+    else if s.inFf && s.depth == s.ffDepth && name == "clocked_on" then { s with ffClock := attrValue line }
+    else if s.inFf && s.depth == s.ffDepth && name == "next_state" then { s with ffNext := attrValue line }
+    else s
+  let d := s1.depth + opens - closes
+  -- groups that this line closed
+  let s2 := if !s1.pin.isEmpty && d < s1.pinDepth then closePin s1 else s1
+  let s3 := if s2.inFf && d < s2.ffDepth then { s2 with inFf := false } else s2
+  let s4 := if s3.cell.isSome && d < s3.cellDepth then finishCell s3 else s3
+  { s4 with depth := d }
+
+/-- The cells of a Liberty file with one output and a function (or a flip-flop). -/
+def parse (text : String) : List Cell :=
+  -- one statement per line, however the file is laid out
+  let t := ((text.replace "{" "{\n").replace "}" "\n}\n").replace ";" ";\n"
+  (t.lines.foldl scanLine {}).cells.reverse
+
+end Leeda.Liberty
