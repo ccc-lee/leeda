@@ -32,6 +32,7 @@ bin/leeda fpga --asc c.asc --bin c.bin examples/counter.lee   # iCE40: LUT4 / ca
 bin/leeda gatesim ice40 examples/counter.lee  # the tests on the LUT mapping; equiv --arch ice40 proves it
 bin/leeda asic -o counter_sky130.v examples/counter.lee   # SKY130 standard cells (pdk/sky130hd), area
 bin/leeda gatesim sky130 examples/counter.lee # the tests on the cell netlist; equiv --arch sky130 proves it
+bin/leeda formal examples/fifo.lee            # prove the design's `always` properties (yosys k-induction), or a counterexample
 bin/leeda sta examples/gcd.lee                # static timing from the Liberty tables: clock period, critical path
 bin/leeda list examples/alu.lee
 bin/leeda check examples/alu.lee

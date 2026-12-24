@@ -1,0 +1,22 @@
+-- Properties (`always`) in simulation: each failure is reported once, at its first cycle.
+import Leeda
+open Leeda
+
+def upTo5 : Module := Module.build "upto5" do
+  let q ← reg "q" 4 0
+  q <== q + 1
+  output "count" q
+  always "q stays below 5" (q.ltu 5)
+  always "q is 4 bits" (q.leu 15)
+
+def upTo5Test : Test := Test.build "upto5" upTo5 do
+  ticks 8
+
+#eval (upTo5Test.run).errors
+-- expect: ["cycle 5: property `q stays below 5` fails"]
+
+-- a property must be one bit wide
+def wide : Module := { upTo5 with asserts := [("wide", .const 2 1)] }
+
+#eval wide.problems
+-- expect: ["property `wide` has width 2, not 1"]

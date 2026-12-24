@@ -110,11 +110,18 @@ def module (m : Module) : String :=
       let r := emit p.2 o
       { r.2 with lines := ("  assign " ++ ident p.1 ++ " = " ++ r.1 ++ ";") :: r.2.lines })
     o2.1
+  -- properties: a wire each (`prop_<i>`), asserted for yosys's formal tools
+  let o4 := (List.enum m.asserts).foldl (fun (o : Out) p =>
+      let r := emit p.2.2 o
+      { r.2 with lines := ("  wire prop_" ++ toString p.1 ++ " = " ++ r.1 ++ ";  // " ++ p.2.1.replace "\n" " ") :: r.2.lines })
+    o3
+  let formal := if m.asserts.isEmpty then [] else
+    ["`ifdef FORMAL"] ++ (List.range m.asserts.length).map (fun i => "  always @* assert(prop_" ++ toString i ++ ");") ++ ["`endif"]
   let resets := m.regs.map (fun r => "      " ++ ident r.name ++ " <= " ++ constText r.width r.init ++ ";")
   let always := if m.regs.isEmpty then [] else
     ["  always @(posedge clk)", "    if (rst) begin"] ++ resets ++ ["    end else begin"] ++ o2.2 ++
       ["    end"]
-  let body := regDecls ++ o3.lines.reverse ++ always
+  let body := regDecls ++ o4.lines.reverse ++ always ++ formal
   "module " ++ ident m.name ++ "(" ++ ", ".intercalate ports ++ ");\n" ++
     String.join (body.map (fun l => l ++ "\n")) ++ "endmodule\n"
 

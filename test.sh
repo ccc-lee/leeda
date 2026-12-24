@@ -62,6 +62,19 @@ sys.exit(0 if 0.5 < p[0] < 3 and p[1] > 2 * p[0] else 1)" "$out/sta_counter.log"
 then echo "ok   sta: counter $(grep -o 'fmax [0-9.]* MHz' "$out/sta_counter.log"), mac $(grep -o 'fmax [0-9.]* MHz' "$out/sta_mac.log")"
 else echo "FAIL sta"; cat "$out/sta_counter.log"; fail=1; fi
 if have yosys; then
+  # properties: the FIFO's and the LFSR's are proved; a FIFO claiming one word less capacity is refuted
+  for f in fifo lfsr; do
+    if bin/leeda formal examples/$f.lee > "$out/formal_$f.log" 2>&1; then echo "ok   formal: $f's properties proved"
+    else echo "FAIL formal $f"; cat "$out/formal_$f.log"; fail=1; fi
+  done
+  sed 's/cnt.leu 4/cnt.leu 3/' examples/fifo.lee > "$out/fifo_bad.lee"
+  code=0; bin/leeda formal "$out/fifo_bad.lee" > "$out/formal_bad.log" 2>&1 || code=$?
+  if [ $code = 1 ] && grep -q "counterexample" "$out/formal_bad.log"; then echo "ok   formal: a false property gets a counterexample"
+  else echo "FAIL formal: the false property"; cat "$out/formal_bad.log"; fail=1; fi
+  # a property that holds but is not inductive alone: unknown (exit 3)
+  code=0; bin/leeda formal tests/formal_weak.lee > "$out/formal_weak.log" 2>&1 || code=$?
+  if [ $code = 3 ]; then echo "ok   formal: a non-inductive property is reported as not proved"
+  else echo "FAIL formal: a non-inductive property"; cat "$out/formal_weak.log"; fail=1; fi
   # a broken netlist must be refuted: the counter's first AND made an OR
   python3 -c "import sys; s=open(sys.argv[1]).read(); open(sys.argv[2],'w').write(s.replace('\"\$_AND_\"','\"\$_OR_\"',1))" \
     "$out/counter.json" "$out/counter_bad.json"

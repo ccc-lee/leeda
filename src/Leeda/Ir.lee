@@ -150,6 +150,10 @@ structure Module where
   wires : List (String × Expr)
   regs : List Reg
   outputs : List (String × Expr)
+  /-- properties: 1-bit expressions that must be 1 in every reachable state,
+  for every input (`always` in the DSL; checked by simulation, proved by
+  `leeda formal`) -/
+  asserts : List (String × Expr) := []
   deriving Repr, Inhabited
 
 /-- Names to values, as an association list (latest first). -/
@@ -227,6 +231,9 @@ def Module.problems (m : Module) : List String :=
       ["register `" ++ reg.name ++ "` of width " ++ toString reg.width ++ " gets a value of width " ++
         toString reg.next.width]) ++ Expr.check known reg.next) ([] : List String)
   let outErrs := m.outputs.foldl (fun (acc : List String) (o : String × Expr) => acc ++ Expr.check known o.2) ([] : List String)
-  r.2 ++ regErrs ++ outErrs ++ (dups.eraseDups.map (fun n => "`" ++ n ++ "` is defined twice"))
+  let propErrs := m.asserts.foldl (fun (acc : List String) (a : String × Expr) => acc ++
+    (if a.2.width == 1 then [] else ["property `" ++ a.1 ++ "` has width " ++ toString a.2.width ++ ", not 1"]) ++
+    Expr.check known a.2) ([] : List String)
+  r.2 ++ regErrs ++ outErrs ++ propErrs ++ (dups.eraseDups.map (fun n => "`" ++ n ++ "` is defined twice"))
 
 end Leeda

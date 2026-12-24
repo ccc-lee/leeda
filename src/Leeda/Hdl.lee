@@ -144,6 +144,7 @@ structure BState where
   regs : List Reg
   outputs : List (String × Expr)
   fresh : Nat
+  asserts : List (String × Expr) := []
 
 abbrev Build (α : Type) : Type := St BState α
 
@@ -155,6 +156,11 @@ def input (name : String) (n : Nat) : Build (Sig n) := do
 /-- An output port. -/
 def output {n : Nat} (name : String) (v : Sig n) : Build Unit :=
   St.modify (fun s => { s with outputs := s.outputs ++ [(name, v.e)] })
+
+/-- A property: `c` is 1 in every cycle, whatever the inputs. Simulation checks
+it at every clock edge; `leeda formal` proves it (or finds a counterexample). -/
+def always (name : String) (c : Sig 1) : Build Unit :=
+  St.modify (fun s => { s with asserts := s.asserts ++ [(name, c.e)] })
 
 /-- A named wire holding `v`: later uses read the wire, so the logic is built once. -/
 def wire {n : Nat} (name : String) (v : Sig n) : Build (Sig n) := do
@@ -213,6 +219,6 @@ def Module.build (name : String) (b : Build Unit) : Module :=
   let s := (b.run { name := name, inputs := [], wires := [], regs := [], outputs := [],
     fresh := 0 }).2
   { name := name, inputs := s.inputs, wires := s.wires.reverse, regs := s.regs,
-    outputs := s.outputs }
+    outputs := s.outputs, asserts := s.asserts }
 
 end Leeda

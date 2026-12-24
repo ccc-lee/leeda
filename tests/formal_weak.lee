@@ -1,0 +1,14 @@
+/-! For `leeda formal` (run by test.sh, not `lee test`): two counters that
+move together. "b is 255 when a is" holds in every reachable state, but not
+in every state, so induction alone cannot prove it; adding `always "equal"
+(a === b)` would. -/
+import Leeda
+open Leeda
+
+def twins : Module := Module.build "twins" do
+  let a ← reg "a" 8 0
+  let b ← reg "b" 8 0
+  a <== a + 1
+  b <== b + 1
+  output "y" a
+  always "b is 255 when a is" ((a.ne 255) ||| (b === 255))

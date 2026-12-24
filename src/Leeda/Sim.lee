@@ -94,6 +94,13 @@ structure RunState where
   errors : List String
   samples : List Vals
 
+/-- The properties that fail in this cycle (each reported once per run). -/
+def checkProps (m : Module) (env : Vals) (r : RunState) : RunState :=
+  m.asserts.foldl (fun (acc : RunState) a =>
+    let tag := "property `" ++ a.1 ++ "`"
+    if a.2.eval (fun n => env.getD n 0) != 0 || acc.errors.any (fun e => tag.isInfixOf e) then acc
+    else { acc with errors := ("cycle " ++ toString acc.s.cycle ++ ": " ++ tag ++ " fails") :: acc.errors }) r
+
 def runActs (m : Module) : List Act → RunState → RunState
   | [], r => r
   | a :: rest, r =>
@@ -122,11 +129,13 @@ where
     | 0, r => r
     | k + 1, r =>
       let env := r.s.env m
-      tickN m k { r with s := r.s.tick m env, samples := env :: r.samples }
+      let r2 := checkProps m env r
+      tickN m k { r2 with s := r2.s.tick m env, samples := env :: r2.samples }
 
 /-- Runs a test bench on its module. -/
 def Test.run (t : Test) : SimResult :=
-  let r := runActs t.top t.acts { s := SimState.init t.top, trace := [], errors := [], samples := [] }
+  let r0 := runActs t.top t.acts { s := SimState.init t.top, trace := [], errors := [], samples := [] }
+  let r := checkProps t.top (r0.s.env t.top) r0
   { trace := r.trace.reverse, errors := r.errors.reverse,
     samples := (r.s.env t.top :: r.samples).reverse, cycles := r.s.cycle }
 

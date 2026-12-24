@@ -77,8 +77,8 @@ leeda/
 | v0.5 | 運算子層證明（`Leeda.Proof.Arith`，kernel 檢查）：合成的算術電路改寫成對閘代數 `Leeda.Gates` 泛型（`Netlist` 上建節點、`Bool` 上計算），所以證明的就是合成實際執行的定義。已證：`addc_spec`、`add_eval`（= `Expr.eval` 的 `+`）、`sub_eval`、`sub_carry_le`、`ult_eval`、`eq_eval`、`val_inj`，以及連到 IR 的 `blast_add`/`blast_sub`。尚未證：乘法、有號比較、`Netlist.mk…` 的常數折疊與結構雜湊（目前由 gatesim 與 yosys 等價檢查把關）| ✅ |
 | v0.6 | `leeda prove`：對具體設計產生 Lee 定理檔，`bv_decide` 證明網表一步 = RTL 一步。**暫停（等 Lee）**：實驗中把網表寫成 `let` 鏈，`bv_decide` 會把共用的節點展開，6 位元漣波加法器超過 5 分鐘，16 位元被記憶體耗盡殺掉；需要 `bv_decide` 保留 `let` 共用（DAG），見 lee-requests #10 | ⏸ |
 | v0.13a | 運算共享：`select` 在同一對運算元的 `a + b` 與 `a - b` 之間選擇時，合成一個加法器 `a + (b ⊕ t) + t`（`Gates.addsub`，`addsub_eval` 證明它在 t=0 時加、t=1 時減）。共享不一定划算（`a < b` 原本借用減法器的進位鏈，共享後要另建），所以合成兩種網表（`Synth.variants`），iCE40 取 LUT 少者、SKY130 取面積小者、通用網表取閘數少者。alu iCE40：83 → 74 LUT（yosys 81）| ✅ |
-| v0.16 | 網表最佳化（重寫規則、常數暫存器、重複暫存器合併），每個最佳化都以 `equiv` 驗證；與 yosys `synth` 的元件數比較 | ⬜ |
-| v0.17 | 設計性質：DSL 裡的 `assert`，模擬時檢查；以 `mealy_invariant` 或 yosys `sat -tempinduct` 證明 | ⬜ |
+| v0.17 | 網表最佳化（重寫規則、常數暫存器、重複暫存器合併），每個最佳化都以 `equiv` 驗證；與 yosys `synth` 的元件數比較 | ⬜ |
+| v0.14 | 設計性質：DSL 的 `always "名稱" cond`（IR 的 `Module.asserts`，寬度須為 1）。模擬在每個時脈邊緣與結尾檢查，每個性質只報第一次失敗；Verilog 輸出 `prop_<i>` 線與 `` `ifdef FORMAL `` 的 `assert`；`leeda formal` 用 yosys `sat -tempinduct -prove-asserts`（暫存器從初值開始，初值 0 也明確給定）證明所有性質對任何輸入序列成立，三種結果：證明（exit 0）、反例（exit 1，印出從初值起每個週期的輸入與暫存器、哪個性質失敗）、未知（exit 3：前 N 週期沒有反例但歸納步驟失敗，提示補一個排除不可達狀態的不變量，所有性質一起當歸納假設）。範例：fifo「count ≤ 4」「wr − rd = count」、lfsr「狀態不為 0」都被證明；把容量改成 3 得到四次 push 的反例；兩個同步計數器的弱性質未知，補上 `a = b` 後證明 | ✅ |
 
 ### M3 FPGA 流程（iCE40）
 
@@ -89,8 +89,8 @@ leeda/
 | v0.9 | `SB_CARRY` 進位鏈：在網表裡辨認 `Gates.addc` 的全加器進位（`a·b + ci·(a⊕b)`），鏈首的常數進位也接上；每個進位的和位元強制成自己的 LUT（輸入 `I1=a, I2=b, I3=CI`，nextpnr 才會把它和進位裝進同一個邏輯單元），反相器被和位元吸收時改切在反相器輸出上；只用到進位輸出的比較器不值得（每位元多一個反相器和一個單元），兩趟對映後丟掉沒配對的進位；`--no-carry`。HX8K 結果（LC / MHz，leeda 對 yosys `synth_ice40`）：mac 181/173 對 193/139、fifo 79/211 對 80/227、counter 16/287 對 15/365、gcd 123/109 對 96/120（無進位時 118/56）| ✅ |
 | v0.11 | 致能取自 `select` 鏈：`mux(s₁, v₁, mux(s₂, v₂, … q))` 在所有 `sᵢ` 為 0 時保持，改成致能 `s₁ ∨ s₂ ∨ …`、資料去掉最後一層保持；gcd 的 x、y 因此用上 `SB_DFFESR`，HX8K 上 123 → 94 LC（yosys 96）、91 MHz。LC 數與 yosys `synth_ice40` 相比（leeda/yosys）：counter 16/15、fifo 78/80、gcd 94/96、mac 181/193、alu 90/81（純組合的 alu 進位鏈多用了幾個 LC）| ✅ |
 | v0.11a | 初值：Verilog 與網表 JSON 帶上暫存器初值（`reg q = …`、`init` 屬性）；iCE40 正反器上電為 0，所以初值為 1 的位元反相儲存（反相推進 mux／and／or，保留致能與重置結構）；`equiv` 的 `equiv_induct` 只證歸納步、假設暫存器起點相同，有非零初值時 `auto` 直接用會檢查起點的 `sat -tempinduct`。新範例 `lfsr`（種子 0xACE1）；test.sh 確認初值錯的網表會被駁回 | ✅ |
-| v0.14 | 區塊 RAM（`SB_RAM40_4K`）：DSL 的 `mem` 對映到 BRAM；IO（`SB_IO`）、時脈 | ⬜ |
-| v0.15 | iCEBreaker 範例（blinky、UART），時序報告；自己的佈局繞線（仿 rueda 的退火 + PathFinder）是長期項目 | ⬜ |
+| v0.15 | 區塊 RAM（`SB_RAM40_4K`）：DSL 的 `mem` 對映到 BRAM；IO（`SB_IO`）、時脈 | ⬜ |
+| v0.16 | iCEBreaker 範例（blinky、UART），時序報告；自己的佈局繞線（仿 rueda 的退火 + PathFinder）是長期項目 | ⬜ |
 
 ### M4 ASIC 流程（sky130）
 

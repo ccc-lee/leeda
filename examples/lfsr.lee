@@ -11,6 +11,7 @@ def lfsr : Module := Module.build "lfsr" do
   let fb ← wire "fb" (q.bit 0 ^^^ q.bit 2 ^^^ q.bit 3 ^^^ q.bit 5)
   q <== mux en (fb ++: q.slice 1 15) q
   output "value" q
+  always "the state is never 0 (an LFSR stuck at 0 stays there)" (q.ne 0)
 
 def lfsrTest : Test := Test.build "lfsr" lfsr do
   expect "value" 44257

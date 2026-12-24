@@ -23,6 +23,9 @@ def fifo : Module := Module.build "fifo" do
   output "is_full" full
   output "is_empty" empty
   output "count" cnt
+  -- properties: checked in every simulated cycle, proved by `leeda formal`
+  always "the count stays within the capacity" (cnt.leu 4)
+  always "the pointers are the count apart" ((wr - rd) === cnt.trunc 2)
 
 def fifoTest : Test := Test.build "fifo" fifo do
   expect "is_empty" 1
