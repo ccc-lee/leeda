@@ -1,0 +1,41 @@
+-- The RISC-V system prints its message: the simulated `tx` line, decoded as 8N1 frames.
+import Leeda
+import Models.RiscV
+open Leeda
+
+/-- The line's level each cycle, from `peek` lines `cycle tx value`. -/
+def levels (trace : List String) : List Nat :=
+  trace.filterMap (fun l => match l.splitOn " " with
+    | [_, "tx", v] => v.toNat?
+    | _ => none)
+
+/-- 8N1 frames on a line of `div` cycles a bit: from each start bit (a 0
+while idle), the data bits sampled mid-bit, lowest first. -/
+def decodeAt (div : Nat) (xs : Array Nat) : Nat → Nat → List Nat
+  | 0, _ => []
+  | fuel + 1, i =>
+    if i ≥ xs.size then [] else
+    if xs.getD i 1 == 0 then
+      let byte := (List.range 8).foldl (fun acc k => acc + xs.getD (i + div * (k + 1) + div / 2) 0 * 2 ^ k) 0
+      byte :: decodeAt div xs fuel (i + 10 * div)
+    else decodeAt div xs fuel (i + 1)
+
+def soc4 : Module := socWith "soc" 4 ((helloProg ("Hi!".toList.map Char.toNat) 3).map RiscV.encode)
+
+def socRun : Test := Test.build "soc" soc4 do
+  for _ in List.range 600 do
+    peek "tx"
+    tick
+
+def printed : String :=
+  let xs := Array.mk (levels socRun.run.trace)
+  String.mk ((decodeAt 4 xs xs.size 0).map Char.ofNat)
+
+#eval printed.startsWith "Hi!Hi!"
+-- expect: true
+
+-- the processor never traps and the program loops: green stays lit (0)
+#eval (Test.build "soc" soc4 do
+    ticks 500
+    expect "led_g" 0).run.errors
+-- expect: []

@@ -1,0 +1,26 @@
+/-! A UART transmitter, 8N1, as a builder: used by the iCEBreaker demos. -/
+import Leeda.Hdl
+
+namespace Leeda
+
+/-- An 8N1 transmitter, `div` clocks a bit: `send` starts a frame with
+`data` when idle. Returns the line (idles high) and `busy`. -/
+def txLogic (div : Nat) (send : Sig 1) (data : Sig 8) : Build (Sig 1 × Sig 1) := do
+  let tick ← reg "tick" 8 0
+  let bits ← reg "bits" 4 0               -- frame bits left: start, 8 data, stop
+  let shift ← reg "shift" 10 1023          -- the frame, first bit lowest; 1 is the idle level
+  let idle ← wire "idle" (bits === 0)
+  let start ← wire "start" (idle &&& send)
+  let next ← wire "next" (~~~idle &&& (tick === Sig.lit 8 (div - 1)))
+  tick <== mux (start ||| next ||| idle) 0 (tick + 1)
+  bits <== select [(start, Sig.lit 4 10), (next, bits - 1)] bits
+  shift <== select [(start, (Sig.lit 1 1 ++: data) ++: Sig.lit 1 0),
+                    (next, Sig.lit 1 1 ++: shift.slice 1 9)] shift
+  always "at most a frame of bits is left" (bits.leu 10)
+  always "the bit timer stays below the bit time" (tick.ltu (Sig.lit 8 div))
+  -- the bits from the last one still to send upward are 1 (so the line is high when idle)
+  let r ← wire "top" (mux idle (Sig.lit 4 0) (bits - 1))
+  always "the stop bit and the idle level are in place" ((shift ||| ~~~((Sig.lit 10 1023).shlV r)).all)
+  return (shift.bit 0, ~~~idle)
+
+end Leeda

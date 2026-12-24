@@ -13,4 +13,7 @@ import Leeda.Ice40
 import Leeda.Liberty
 import Leeda.Asic
 import Leeda.Sta
+import Leeda.Lib.Uart
+import Leeda.Lib.Rv32i
+import Leeda.Lib.Soc
 import Leeda.Driver

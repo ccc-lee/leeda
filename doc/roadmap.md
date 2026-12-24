@@ -105,7 +105,7 @@ leeda/
 | v0.30a | 處理器時序：(1) 依深度對映時保留不與 LUT 合併的進位鏈（比較器只用進位輸出；原本為省面積改成 LUT 漣波，16 位元比較深度 15 → 2）；(2) `switch` 的選擇訊號至多 4 位元時建成依位元索引的平衡 mux 樹（k 層，原本每個 case 一層）。rv32i 在 HX8K：LUT 深度 38 → 17，24 → 42.6 MHz，1577 → 1495 LUT、1628 LC（yosys 同一 RTL：1664 LC、54 MHz）。小設計幾乎不變（alu 74 → 77、gcd 90 → 91 LUT）| ✅ |
 | v0.30b | 處理器再快：解碼提前到 decode 週期存成旗標、寫回選擇改成互斥的 and-or，目標追上 yosys 的 54 MHz | ⬜ |
 | v0.31 | 定理 ③：CPU 在指令退出時符合 ISA 模型（Burch–Dill flushing），Lee 證明；驗收：`lee-check --show` 列出的公理只有明列的假設 | ⬜ |
-| v0.32 | 上 FPGA（iCEBreaker／HX8K）：區塊 RAM、UART，通過 riscv-tests 與 riscv-arch-test | ⬜ |
+| v0.32 | iCEBreaker 上的 RISC-V 系統：處理器與 UART 發送器移入函式庫（`Leeda.Lib.Rv32i` 的 `rv32iCore`，加上 0x1000…0x1FFF 的 I/O 視窗；`Leeda.Lib.Uart` 的 `txLogic`），`Leeda.Lib.Soc` 的 `socWith`（0x1000 送出位元組、0x1004 讀忙碌旗標）與 `helloProg`（用 Lee 的 `Models.RiscV` 組譯）。`examples/soc.lee`：程式放在記憶體初值裡開機，約每秒印出 "Hi from RISC-V!"；UP5K 上 1629 LC、6 個區塊 RAM、15.9 MHz（12 MHz 通過）。`tests/soc.lee` 把模擬的 tx 線解碼回文字；對映後的設計在 yosys 元件模型下逐週期的 tx 與模擬相同（程式由 `INIT_*` 開機）。尚待：實機測試、riscv-tests／riscv-arch-test | 🟡 |
 | v0.33 | 周邊（UART、CLINT、PLIC）符合 Lee 的 `models/platform` | ⬜ |
 | v0.34 | RV64IMA + Zicsr + S 模式 + Sv39 的管線化 CPU，同樣的退出時符合定理 | ⬜ |
 

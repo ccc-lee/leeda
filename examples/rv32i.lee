@@ -1,9 +1,5 @@
-/-! An RV32I processor, multi-cycle: fetch, decode, execute and (for loads
-and stores) memory, 3 or 4 cycles an instruction. 1 KiB of memory (256 words)
-and the register file are memories with synchronous reads, so on iCE40 they
-become block RAM. While `run` is 0 the memory is written through `prog_*`;
-`ecall` and `ebreak` halt it, an illegal instruction halts it with `trapped`.
-Accesses must be aligned.
+/-! The RV32I processor (`Leeda.Lib.Rv32i`) with a program loader: while
+`run` is 0 the memory is written through `prog_*`; `dbg` reads a register.
 
 The test benches run programs on it and on Lee's ISA model `Models.RiscV`:
 the pc, the halt and every register must agree at the end. -/
@@ -18,91 +14,11 @@ def rv32i : Module := Module.build "rv32i" do
   let progAddr ← input "prog_addr" 8
   let progData ← input "prog_data" 32
   let dbg ← input "dbg" 5
-  let ram ← mem "ram" 256 32
-  let x ← mem "x" 32 32
-  -- 0 fetch, 1 decode, 2 execute, 3 memory, 4 halted
-  let state ← reg "state" 3 0
-  let pc ← reg "pc" 32 0
-  let ir ← reg "ir" 32 0
-  let ea ← reg "ea" 32 0
-  let sd ← reg "sd" 32 0
-  let trap ← reg "trap" 1 0
-  let decode ← wire "decode" (state === 1)
-  let exec ← wire "exec" (state === 2)
-  let memSt ← wire "mem_st" (state === 3)
-  -- the word read from memory: the instruction in decode, the data in the memory step
-  let mq := ram.readPort "ram_q"
-  let inst ← wire "inst" (mux decode mq ir)
-  let a ← x.readSyncAs "rs1_val" (inst.slice 15 5)
-  let b ← x.readSyncAs "rs2_val" (inst.slice 20 5)
-  let dv ← x.readSyncAs "dbg_q" dbg
-  -- fields (of `ir` from execute on)
-  let opc ← wire "opc" (ir.slice 0 7)
-  let rd ← wire "rd" (ir.slice 7 5)
-  let f3 ← wire "f3" (ir.slice 12 3)
-  let f7 ← wire "f7" (ir.slice 25 7)
-  let b30 ← wire "b30" (ir.bit 30)
-  let immI ← wire "imm_i" (Sig.sext (ir.slice 20 12) 32)
-  let immS ← wire "imm_s" (Sig.sext (ir.slice 25 7 ++: ir.slice 7 5) 32)
-  let immB ← wire "imm_b" (Sig.sext (ir.bit 31 ++: ir.bit 7 ++: ir.slice 25 6 ++: ir.slice 8 4 ++: Sig.lit 1 0) 32)
-  let immU ← wire "imm_u" (ir.slice 12 20 ++: Sig.lit 12 0)
-  let immJ ← wire "imm_j" (Sig.sext (ir.bit 31 ++: ir.slice 12 8 ++: ir.bit 20 ++: ir.slice 21 10 ++: Sig.lit 1 0) 32)
-  let isLui ← wire "is_lui" (opc === 55)
-  let isAuipc ← wire "is_auipc" (opc === 23)
-  let isJal ← wire "is_jal" (opc === 111)
-  let isJalr ← wire "is_jalr" ((opc === 103) &&& (f3 === 0))
-  let isBranch ← wire "is_branch" ((opc === 99) &&& (f3 =/= 2) &&& (f3 =/= 3))
-  let isLoad ← wire "is_load" ((opc === 3) &&& (f3 =/= 3) &&& (f3 =/= 6) &&& (f3 =/= 7))
-  let isStore ← wire "is_store" ((opc === 35) &&& f3.ltu 3)
-  -- slli needs bit 30 clear; the other immediate operations ignore it
-  let isOpImm ← wire "is_opimm" ((opc === 19) &&& ~~~((f3 === 1) &&& b30))
-  let isOp ← wire "is_op" ((opc === 51) &&& ((f7 === 0) ||| ((f7 === 32) &&& ((f3 === 0) ||| (f3 === 5)))))
-  let isStop ← wire "is_stop" ((ir === 115) ||| (ir === 1048691))
-  let legal ← wire "legal" (isLui ||| isAuipc ||| isJal ||| isJalr ||| isBranch ||| isLoad ||| isStore |||
-    isOpImm ||| isOp ||| isStop)
-  -- the ALU: shifts use the low 5 bits of the second operand, so an immediate's serves as the amount
-  let op2 ← wire "op2" (mux isOp b immI)
-  let sum ← wire "sum" (mux (isOp &&& b30 &&& (f3 === 0)) (a - op2) (a + op2))
-  let shamt ← wire "shamt" (op2.slice 0 5)
-  let aluOut ← wire "alu" (switch f3 [
-    (0, sum), (1, Sig.shlV a shamt), (2, Sig.zext (a.lts op2) 32), (3, Sig.zext (a.ltu op2) 32),
-    (4, a ^^^ op2), (5, mux b30 (Sig.sraV a shamt) (Sig.shrV a shamt)), (6, a ||| op2)] (a &&& op2))
-  let taken ← wire "taken" (switch f3 [
-    (0, a === b), (1, a =/= b), (4, a.lts b), (5, ~~~(a.lts b)), (6, a.ltu b)] (~~~(a.ltu b)))
-  let pc4 ← wire "pc4" (pc + 4)
-  let target ← wire "target" (select [
-    (isJal, pc + immJ), (isJalr, (a + immI) &&& Sig.lit 32 0xFFFFFFFE), (isBranch &&& taken, pc + immB)] pc4)
-  -- loads and stores: the address in execute, the word in the memory step
-  let eaNow ← wire "ea_now" (a + mux isStore immS immI)
-  let _ ← ram.readSyncAs "ram_q" (mux exec (eaNow.slice 2 8) (pc.slice 2 8))
-  let lane ← wire "lane" (ea.slice 0 2 ++: Sig.lit 3 0)
-  let shifted ← wire "shifted" (Sig.shrV mq lane)
-  let loadVal ← wire "load_val" (switch f3 [
-    (0, Sig.sext (shifted.slice 0 8) 32), (1, Sig.sext (shifted.slice 0 16) 32),
-    (4, Sig.zext (shifted.slice 0 8) 32), (5, Sig.zext (shifted.slice 0 16) 32)] mq)
-  let mask ← wire "mask" (Sig.shlV (switch f3 [(0, Sig.lit 32 0xFF), (1, Sig.lit 32 0xFFFF)] (Sig.lit 32 0xFFFFFFFF)) lane)
-  let merged ← wire "merged" ((mq &&& ~~~mask) ||| (Sig.shlV sd lane &&& mask))
-  -- the register written in execute (not loads) or in the memory step (loads); x0 never
-  let wrExec ← wire "wr_exec" (exec &&& (isLui ||| isAuipc ||| isJal ||| isJalr ||| isOpImm ||| isOp))
-  let wrVal ← wire "wr_val" (select [
-    (memSt, loadVal), (isLui, immU), (isAuipc, pc + immU), (isJal ||| isJalr, pc4)] aluOut)
-  x.write (run &&& (wrExec ||| (memSt &&& isLoad)) &&& (rd =/= 0)) rd wrVal
-  -- the memory: stores in the memory step; while not running, the program
-  ram.write (mux run (memSt &&& isStore) progWe) (mux run (ea.slice 2 8) progAddr) (mux run merged progData)
-  let stop ← wire "stop" (isStop ||| ~~~legal)
-  let ldst ← wire "ldst" (isLoad ||| isStore)
-  state <== mux run (select [
-    (state === 0, 1), (decode, 2), (exec, mux stop 4 (mux ldst 3 0)), (memSt, 0)] state) state
-  pc <== mux run (select [(exec &&& ~~~stop &&& ~~~ldst, target), (memSt, pc4)] pc) pc
-  ir <== mux (run &&& decode) mq ir
-  ea <== mux exec eaNow ea
-  sd <== mux exec b sd
-  trap <== mux (run &&& exec &&& ~~~legal) 1 trap
-  output "halted" (state === 4)
-  output "trapped" trap
-  output "pc_out" pc
-  output "dbg_val" dv
-  always "the state is one of the five" (state.leu 4)
+  let cpu ← rv32iCore [] run (progWe, progAddr, progData) (some dbg) (Sig.lit 32 0)
+  output "halted" cpu.halted
+  output "trapped" cpu.trapped
+  output "pc_out" cpu.pc
+  output "dbg_val" cpu.dbgVal
 
 /-- Loads the program `words` while `run` is 0, runs for `cycles`, then checks
 the halt, the trap, the pc and registers x1 … x31 against `Models.RiscV.run`. -/

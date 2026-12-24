@@ -130,6 +130,21 @@ if have yosys; then
       then echo "ok   rv32i: $(grep -o '[0-9]* SB_LUT4' "$out/rv.log"), 8 block RAMs, $(grep -o '[0-9.]* MHz' "$out/rv.log" | head -1); its programs pass under yosys's cell models"
       else echo "FAIL rv32i: the iCE40 mapping under yosys's cell models"; fail=1; fi
     else echo "FAIL rv32i: iCE40 flow"; tail -5 "$out/rv.log"; fail=1; fi
+    # the RISC-V system: the iCEBreaker bitstream (timing met at 12 MHz), and the fast variant's
+    # line, cycle by cycle, under yosys's cell models (the program boots from the INIT parameters)
+    if bin/leeda fpga --no-reset --pcf examples/icebreaker.pcf --bin "$out/soc.bin" examples/soc.lee > "$out/soc.log" 2>&1 &&
+       [ -s "$out/soc.bin" ] && grep -q "PASS at 12.00 MHz" "$out/soc.log" &&
+       bin/leeda fpga --top soc_fast -o "$out/socf.json" examples/soc.lee > /dev/null 2>&1 &&
+       yosys -q -p "read_verilog -lib $cells_sim; read_json $out/socf.json; write_verilog -noattr $out/socf_ice.v"; then
+      : > "$out/socf_ice.trace"
+      for t in socTest socLine; do
+        iverilog -g2012 -o "$out/socf.vvp" "$out/socf_ice.v" "$out/soc_${t}_tb.v" "$cells_sim" 2> /dev/null &&
+          vvp -n "$out/socf.vvp" | grep -v 'finish called' >> "$out/socf_ice.trace"
+      done
+      if same "$out/socf_ice.trace" "$out/soc.trace"
+      then echo "ok   soc: RISC-V system bitstream for the iCEBreaker; the mapped line matches the simulation"
+      else echo "FAIL soc: the mapped system's line under yosys's cell models"; fail=1; fi
+    else echo "FAIL soc: iCEBreaker flow"; tail -5 "$out/soc.log"; fail=1; fi
   fi
   for m in induct sat; do
     if bin/leeda equiv --method $m --gate "$out/counter_bad.json" examples/counter.lee > "$out/bad_$m.log" 2>&1; then

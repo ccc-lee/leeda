@@ -1,0 +1,36 @@
+/-! A RISC-V system on the iCEBreaker: the RV32I processor boots a program
+from its memory's initial contents and prints "Hi from RISC-V!" over the
+board's USB serial port about once a second (115200 baud 8N1 from 12 MHz),
+the red LED lit while bytes go out. The program is assembled with Lee's ISA
+model `Models.RiscV` (`helloProg`); `tests/soc.lee` decodes the simulated line.
+
+    bin/leeda fpga --no-reset --pcf examples/icebreaker.pcf --bin soc.bin examples/soc.lee
+    iceprog soc.bin      # then e.g. `screen /dev/tty.usbserial-*1 115200` -/
+-- leeda: big
+import Leeda
+import Models.RiscV
+open Leeda
+
+def message : List Nat := "Hi from RISC-V!\r\n".toList.map Char.toNat
+
+/-- The same system with 4 clocks a bit and a short delay, for the test. -/
+def socFast : Module := socWith "soc_fast" 4 ((helloProg message 3).map RiscV.encode)
+
+def socTest : Test := Test.build "soc" socFast do
+  expect "tx" 1                -- idle
+  ticks 40
+  expect "led_r" 0             -- the first byte is going out
+  expect "led_g" 0             -- running
+  ticks 2000
+  expect "led_g" 0             -- still running: the program loops
+
+/-- The line, cycle by cycle (the first bytes): `test.sh` compares it with the
+mapped design's under yosys's iCE40 cell models. -/
+def socLine : Test := Test.build "soc_line" socFast do
+  for _ in List.range 400 do
+    peek "tx"
+    tick
+
+/-- The board's design: 104 clocks a bit; the delay loop of 6 cycles a round,
+about 2 million rounds. -/
+def soc : Module := socWith "soc" 104 ((helloProg message 2000000).map RiscV.encode)

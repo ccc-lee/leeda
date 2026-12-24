@@ -34,6 +34,7 @@ bin/leeda fpga --no-reset --pcf examples/icebreaker.pcf --bin hello.bin examples
 bin/leeda fpga --asc rf.asc examples/regfile.lee   # memories with synchronous reads become SB_RAM40_4K block RAM
 bin/leeda fpga --asc sine.asc examples/sine.lee   # a ROM (memInit, no write port) in block RAM, contents in INIT_*
 bin/leeda sim examples/rv32i.lee   # an RV32I processor, checked program by program against Lee's ISA model Models.RiscV
+bin/leeda fpga --no-reset --pcf examples/icebreaker.pcf --bin soc.bin examples/soc.lee   # the processor prints "Hi from RISC-V!" on an iCEBreaker
 bin/leeda asic -o counter_sky130.v examples/counter.lee   # SKY130 standard cells (pdk/sky130hd), area
 bin/leeda gatesim sky130 examples/counter.lee # the tests on the cell netlist; equiv --arch sky130 proves it
 bin/leeda formal examples/fifo.lee            # prove the design's `always` properties (yosys k-induction), or a counterexample

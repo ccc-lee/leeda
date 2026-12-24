@@ -1,0 +1,41 @@
+/-! A small RISC-V system: the RV32I processor (`Leeda.Lib.Rv32i`) with a
+UART transmitter in its I/O window. A store to 0x1000 sends its low byte; a
+load from 0x1004 (any I/O address) reads 1 while the transmitter is busy.
+`helloProg` is a program for it, assembled with Lee's `Models.RiscV`. -/
+import Leeda.Hdl
+import Leeda.Lib.Uart
+import Leeda.Lib.Rv32i
+import Models.RiscV
+
+namespace Leeda
+
+/-- The system: the processor booting `prog`, the UART at `div` clocks a bit.
+Outputs `tx`, and the board's LEDs (lit at 0): red while a byte goes out,
+green while the processor runs. -/
+def socWith (name : String) (div : Nat) (prog : List Nat) : Module := Module.build name do
+  -- the transmitter's busy flag, a cycle late: what loads from the I/O window read
+  let status ← reg "io_status" 1 0
+  let cpu ← rv32iCore prog (Sig.lit 1 1) (Sig.lit 1 0, Sig.lit 8 0, Sig.lit 32 0) none (Sig.zext status 32)
+  let (tx, busy) ← txLogic div cpu.ioWe (cpu.ioData.slice 0 8)
+  status <== busy
+  output "tx" tx
+  output "led_r" (~~~busy)
+  output "led_g" (cpu.halted ||| cpu.trapped)
+
+/-- Prints `msg` forever: each byte through `putc` (wait while busy, then
+store), then a delay loop of `delay` rounds (6 cycles each). Registers: x5 the
+I/O base, x6 the byte, x1 the return address, x8 / x9 the delay count. -/
+def helloProg (msg : List Nat) (delay : Nat) : List RiscV.Instr :=
+  let n := msg.length
+  -- layout: lui; two instructions a byte; four of delay; the jump back; putc
+  let putcAt := 1 + 2 * n + 5
+  let bytes := (List.enum msg).foldl (fun (acc : List RiscV.Instr) p =>
+    acc ++ [.opimm .add 6 0 p.2, .jal 1 ((putcAt - (2 + 2 * p.1)) * 4)]) []
+  let setDelay : RiscV.Instr := if delay < 2048 then .opimm .add 9 0 delay else .lui 9 (delay / 4096 * 4096)
+  [.lui 5 4096] ++ bytes ++
+  [setDelay, .opimm .add 8 0 0, .opimm .add 8 8 1, .branch .bne 8 9 (RiscV.minus 4),
+   .jal 0 (RiscV.minus ((2 * n + 4) * 4))] ++
+  -- putc: poll the status, store the byte, return
+  [.load .w false 7 5 4, .branch .bne 7 0 (RiscV.minus 4), .store .w 5 6 0, .jalr 0 1 0]
+
+end Leeda
