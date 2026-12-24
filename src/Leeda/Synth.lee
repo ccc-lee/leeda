@@ -1,0 +1,181 @@
+/-! Synthesis: the word-level IR bit-blasted into a gate netlist. Every wire
+is blasted once (its bits are shared by every use); registers become
+flip-flops whose input is `rst ? init : next`. -/
+import Std.HashMap
+import Leeda.Ir
+import Leeda.Netlist
+
+namespace Leeda.Synth
+
+abbrev Bits := List Nat
+
+/-- Threads the netlist through `f` over a list. -/
+def mapN {α : Type} (f : α → Netlist → Nat × Netlist) : List α → Netlist → Bits × Netlist
+  | [], n => ([], n)
+  | x :: xs, n =>
+    let r := f x n
+    let rs := mapN f xs r.2
+    (r.1 :: rs.1, rs.2)
+
+def zip2 (f : Netlist → Nat → Nat → Nat × Netlist) (a b : Bits) (n : Netlist) : Bits × Netlist :=
+  mapN (fun (p : Nat × Nat) m => f m p.1 p.2) (List.zip a b) n
+
+def notN (a : Bits) (n : Netlist) : Bits × Netlist := mapN (fun x m => m.mkNot x) a n
+
+def constBits (w v : Nat) : Bits := (List.range w).map (fun i => if bitOf v i then 1 else 0)
+
+/-- Ripple-carry addition with carry in: the sum (width of `a`) and the carry out. -/
+def addc : Bits → Bits → Nat → Netlist → Bits × Nat × Netlist
+  | x :: xs, y :: ys, c, n =>
+    let r1 := n.mkXor x y
+    let r2 := r1.2.mkXor r1.1 c
+    let r3 := r2.2.mkAnd x y
+    let r4 := r3.2.mkAnd c r1.1
+    let r5 := r4.2.mkOr r3.1 r4.1
+    let rest := addc xs ys r5.1 r5.2
+    (r2.1 :: rest.1, rest.2.1, rest.2.2)
+  | _, _, c, n => ([], c, n)
+
+def reduce (f : Netlist → Nat → Nat → Nat × Netlist) (unit : Nat) : Bits → Netlist → Nat × Netlist
+  | [], n => (unit, n)
+  | [x], n => (x, n)
+  | x :: xs, n =>
+    let r := reduce f unit xs n
+    f r.2 x r.1
+
+/-- `a - b`: `a + ~b + 1`; the carry out is 1 when `a ≥ b` (unsigned). -/
+def subc (a b : Bits) (n : Netlist) : Bits × Nat × Netlist :=
+  let nb := notN b n
+  addc a nb.1 1 nb.2
+
+def eqBits (a b : Bits) (n : Netlist) : Nat × Netlist :=
+  let xs := zip2 Netlist.mkXor a b n
+  let any := reduce Netlist.mkOr 0 xs.1 xs.2
+  any.2.mkNot any.1
+
+/-- Flips the top bit (signed compare as unsigned). -/
+def flipTop (a : Bits) (n : Netlist) : Bits × Netlist :=
+  match a.reverse with
+  | t :: rest =>
+    let r := n.mkNot t
+    (rest.reverse ++ [r.1], r.2)
+  | [] => ([], n)
+
+def ultBits (a b : Bits) (n : Netlist) : Nat × Netlist :=
+  let r := subc a b n
+  r.2.2.mkNot r.2.1
+
+/-- `a * b`, truncated to the width of `a`: shift and add. -/
+def mulBits (a b : Bits) (n : Netlist) : Bits × Netlist :=
+  let w := a.length
+  let r := (List.enum b).foldl (fun (acc : Bits × Netlist) (p : Nat × Nat) =>
+      let shifted := (List.replicate p.1 0 ++ a).take w
+      let pp := mapN (fun x m => m.mkAnd p.2 x) shifted acc.2
+      let s := addc acc.1 pp.1 0 pp.2
+      (s.1, s.2.2))
+    (List.replicate w 0, n)
+  r
+
+/-- The bits of `e` (least significant first); `env` holds the named signals' bits. -/
+def blast (env : HashMap String Bits) : Expr → Netlist → Bits × Netlist
+  | .const w v, n => (constBits w v, n)
+  | .ref name w, n => ((env.getD name (List.replicate w 0)), n)
+  | .not a, n => let ra := blast env a n; notN ra.1 ra.2
+  | .and a b, n => let ra := blast env a n; let rb := blast env b ra.2; zip2 Netlist.mkAnd ra.1 rb.1 rb.2
+  | .or a b, n => let ra := blast env a n; let rb := blast env b ra.2; zip2 Netlist.mkOr ra.1 rb.1 rb.2
+  | .xor a b, n => let ra := blast env a n; let rb := blast env b ra.2; zip2 Netlist.mkXor ra.1 rb.1 rb.2
+  | .add a b, n =>
+    let ra := blast env a n
+    let rb := blast env b ra.2
+    let s := addc ra.1 rb.1 0 rb.2
+    (s.1, s.2.2)
+  | .sub a b, n =>
+    let ra := blast env a n
+    let rb := blast env b ra.2
+    let s := subc ra.1 rb.1 rb.2
+    (s.1, s.2.2)
+  | .mul a b, n =>
+    let ra := blast env a n
+    let rb := blast env b ra.2
+    mulBits ra.1 rb.1 rb.2
+  | .eq a b, n =>
+    let ra := blast env a n
+    let rb := blast env b ra.2
+    let r := eqBits ra.1 rb.1 rb.2
+    ([r.1], r.2)
+  | .ult a b, n =>
+    let ra := blast env a n
+    let rb := blast env b ra.2
+    let r := ultBits ra.1 rb.1 rb.2
+    ([r.1], r.2)
+  | .slt a b, n =>
+    let ra := blast env a n
+    let rb := blast env b ra.2
+    let fa := flipTop ra.1 rb.2
+    let fb := flipTop rb.1 fa.2
+    let r := ultBits fa.1 fb.1 fb.2
+    ([r.1], r.2)
+  | .mux s a b, n =>
+    let rs := blast env s n
+    let ra := blast env a rs.2
+    let rb := blast env b ra.2
+    let sel := rs.1.headD 0
+    zip2 (fun m x y => m.mkMux sel x y) ra.1 rb.1 rb.2
+  | .concat h l, n =>
+    let rh := blast env h n
+    let rl := blast env l rh.2
+    (rl.1 ++ rh.1, rl.2)
+  | .slice a lo w, n =>
+    let ra := blast env a n
+    (((ra.1.drop lo).take w) ++ List.replicate (w - (ra.1.length - lo)) 0, ra.2)
+  | .shl a k, n =>
+    let ra := blast env a n
+    ((List.replicate k 0 ++ ra.1).take ra.1.length, ra.2)
+  | .shr a k, n =>
+    let ra := blast env a n
+    (ra.1.drop k ++ List.replicate (Nat.min k ra.1.length) 0, ra.2)
+  | .redOr a, n => let ra := blast env a n; let r := reduce Netlist.mkOr 0 ra.1 ra.2; ([r.1], r.2)
+  | .redAnd a, n => let ra := blast env a n; let r := reduce Netlist.mkAnd 1 ra.1 ra.2; ([r.1], r.2)
+  | .redXor a, n => let ra := blast env a n; let r := reduce Netlist.mkXor 0 ra.1 ra.2; ([r.1], r.2)
+
+/-- Input port `name`'s nodes. -/
+def addInput (p : Port) (n : Netlist) : Bits × Netlist :=
+  let r := mapN (fun (i : Nat) m => m.push (.input p.name i)) (List.range p.width) n
+  (r.1, { r.2 with inputs := r.2.inputs ++ [(p.name, r.1)] })
+
+/-- The netlist of a module (assumed well formed: `Module.problems` is empty). -/
+def synth (m : Module) : Netlist :=
+  let n0 := Netlist.empty m.name
+  -- inputs, then the reset
+  let s1 := m.inputs.foldl (fun (acc : HashMap String Bits × Netlist) p =>
+      let r := addInput p acc.2
+      (acc.1.insert p.name r.1, r.2)) (HashMap.empty, n0)
+  let rr := s1.2.push (.input "rst" 0)
+  let rst := rr.1
+  let n1 := { rr.2 with inputs := rr.2.inputs ++ [("rst", [rst])] }
+  -- flip-flops (their inputs are set at the end)
+  let s2 := m.regs.foldl (fun (acc : HashMap String Bits × Netlist) reg =>
+      let r := mapN (fun (i : Nat) nl => nl.push (.dff reg.name i (bitOf reg.init i) 0)) (List.range reg.width) acc.2
+      (acc.1.insert reg.name r.1, { r.2 with names := r.2.names ++ [(reg.name, r.1)] })) (s1.1, n1)
+  -- wires in order
+  let s3 := m.wires.foldl (fun (acc : HashMap String Bits × Netlist) w =>
+      let r := blast acc.1 w.2 acc.2
+      let keep := if w.1.startsWith "_" then r.2.names else r.2.names ++ [(w.1, r.1)]
+      (acc.1.insert w.1 r.1, { r.2 with names := keep })) s2
+  let env := s3.1
+  -- outputs
+  let n3 := m.outputs.foldl (fun (nl : Netlist) o =>
+      let r := blast env o.2 nl
+      { r.2 with outputs := r.2.outputs ++ [(o.1, r.1)] }) s3.2
+  -- next values: d = rst ? init : next
+  m.regs.foldl (fun (nl : Netlist) reg =>
+      let r := blast env reg.next nl
+      let qs := env.getD reg.name []
+      (List.zip (List.enum qs) r.1).foldl (fun (nl2 : Netlist) (p : (Nat × Nat) × Nat) =>
+          let (ib, q) := p.1
+          let ini := if bitOf reg.init ib then 1 else 0
+          let d := nl2.mkMux rst ini p.2
+          { d.2 with nodes := d.2.nodes.set! q (.dff reg.name ib (bitOf reg.init ib) d.1) })
+        r.2) n3
+
+end Leeda.Synth

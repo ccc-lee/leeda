@@ -1,0 +1,86 @@
+/-! Gate-level simulation: a test bench run on the synthesized netlist.
+Nodes are made in topological order (a gate's inputs have smaller ids), so
+one pass in id order evaluates a cycle; flip-flops hold the state. -/
+import Std.HashMap
+import Leeda.Ir
+import Leeda.Sim
+import Leeda.Netlist
+
+namespace Leeda.GateSim
+
+structure GState where
+  inputs : HashMap String Nat
+  /-- flip-flop values by node id -/
+  ffs : HashMap Nat Bool
+  cycle : Nat
+
+def GState.init (n : Netlist) : GState :=
+  { inputs := HashMap.empty,
+    ffs := (n.nodes.foldl (fun (acc : HashMap Nat Bool × Nat) x =>
+        match x with
+        | .dff _ _ init _ => (acc.1.insert acc.2 init, acc.2 + 1)
+        | _ => (acc.1, acc.2 + 1)) (HashMap.empty, 0)).1,
+    cycle := 0 }
+
+def nodeVal (s : GState) (vs : Array Bool) : Node → Bool
+  | .const c => c
+  | .input p k => if p == "rst" then false else bitOf (s.inputs.getD p 0) k
+  | .not a => !(vs.getD a false)
+  | .and a c => vs.getD a false && vs.getD c false
+  | .or a c => vs.getD a false || vs.getD c false
+  | .xor a c => vs.getD a false != vs.getD c false
+  | .mux sel a c => if vs.getD sel false then vs.getD a false else vs.getD c false
+  | .dff _ _ _ _ => s.ffs.getD vs.size false
+
+/-- Every node's value in this cycle (reset held low). -/
+def values (n : Netlist) (s : GState) : Array Bool :=
+  n.nodes.foldl (fun (vs : Array Bool) x => vs.push (nodeVal s vs x)) Array.empty
+
+def word (vs : Array Bool) (bs : List Nat) : Nat :=
+  (List.enum bs).foldl (fun acc p => if vs.getD p.2 false then acc + 2 ^ p.1 else acc) 0
+
+def lookup (n : Netlist) (name : String) : Option (List Nat) :=
+  match n.outputs.find? (fun p => p.1 == name) with
+  | some p => some p.2
+  | none =>
+    match n.names.find? (fun p => p.1 == name) with
+    | some p => some p.2
+    | none => (n.inputs.find? (fun p => p.1 == name)).map (fun p => p.2)
+
+def tickOnce (n : Netlist) (s : GState) : GState :=
+  let vs := values n s
+  let ffs := (List.range n.nodes.size).foldl (fun (acc : HashMap Nat Bool) i =>
+    match n.node i with
+    | .dff _ _ _ d => acc.insert i (vs.getD d false)
+    | _ => acc) s.ffs
+  { s with ffs := ffs, cycle := s.cycle + 1 }
+
+def tickN (n : Netlist) : Nat → GState → GState
+  | 0, s => s
+  | k + 1, s => tickN n k (tickOnce n s)
+
+/-- Runs the test's actions on netlist `n`: the trace (`cycle name value`)
+and the errors, as `Test.run` gives them for the RTL. -/
+def run (n : Netlist) (t : Test) : List String × List String :=
+  let r := t.acts.foldl (fun (acc : GState × List String × List String) a =>
+    let (s, tr, errs) := acc
+    match a with
+    | .poke name v => ({ s with inputs := s.inputs.insert name v }, tr, errs)
+    | .tick k => (tickN n k s, tr, errs)
+    | .expect name v =>
+      match lookup n name with
+      | some bs =>
+        let got := word (values n s) bs
+        let line := toString s.cycle ++ " " ++ name ++ " " ++ toString got
+        if got == v then (s, line :: tr, errs) else
+          (s, line :: tr, ("cycle " ++ toString s.cycle ++ ": `" ++ name ++ "` = " ++ toString got ++
+            ", expected " ++ toString v) :: errs)
+      | none => (s, tr, ("cycle " ++ toString s.cycle ++ ": no signal `" ++ name ++ "` in the netlist") :: errs)
+    | .peek name =>
+      match lookup n name with
+      | some bs => (s, (toString s.cycle ++ " " ++ name ++ " " ++ toString (word (values n s) bs)) :: tr, errs)
+      | none => (s, tr, ("cycle " ++ toString s.cycle ++ ": no signal `" ++ name ++ "` in the netlist") :: errs))
+    (GState.init n, [], [])
+  (r.2.1.reverse, r.2.2.reverse)
+
+end Leeda.GateSim

@@ -1,0 +1,36 @@
+/-! Euclid's GCD by subtraction: load `a` and `b` with `start`, wait for `done`. -/
+import Leeda
+open Leeda
+
+def gcd : Module := Module.build "gcd" do
+  let start ← input "start" 1
+  let a ← input "a" 16
+  let b ← input "b" 16
+  let x ← reg "x" 16 0
+  let y ← reg "y" 16 0
+  let busy ← reg "busy" 1 0
+  let xlt ← wire "xlt" (x.ltu y)
+  let fin ← wire "fin" (y === 0)
+  x <== select [(start, a), (busy &&& ~~~fin &&& ~~~xlt, x - y), (busy &&& ~~~fin &&& xlt, y)] x
+  y <== select [(start, b), (busy &&& ~~~fin &&& xlt, x)] y
+  busy <== mux start 1 busy
+  output "done" (busy &&& fin)
+  output "result" x
+
+def gcdTest : Test := Test.build "gcd" gcd do
+  poke "a" 1071
+  poke "b" 462
+  poke "start" 1
+  tick
+  poke "start" 0
+  ticks 30
+  expect "done" 1
+  expect "result" 21
+  poke "a" 40000
+  poke "b" 3
+  poke "start" 1
+  tick
+  poke "start" 0
+  ticks 13340
+  expect "done" 1
+  expect "result" 1

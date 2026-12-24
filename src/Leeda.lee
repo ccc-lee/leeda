@@ -4,4 +4,8 @@ import Leeda.Ir
 import Leeda.Hdl
 import Leeda.Sim
 import Leeda.Verilog
+import Leeda.Netlist
+import Leeda.Synth
+import Leeda.Yosys
+import Leeda.GateSim
 import Leeda.Driver

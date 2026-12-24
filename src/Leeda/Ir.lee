@@ -220,7 +220,7 @@ def Module.problems (m : Module) : List String :=
       (acc.1 ++ [{ name := w.1, width := w.2.width }], acc.2 ++ Expr.check acc.1 w.2))
     (base, [])
   let known := r.1
-  let names := known.map (fun p => p.name)
+  let names := known.map (fun p => p.name) ++ m.outputs.map (fun o => o.1) ++ ["clk", "rst"]
   let dups := names.filter (fun n => (names.filter (fun k => k == n)).length > 1)
   let regErrs := m.regs.foldl (fun (acc : List String) (reg : Reg) => acc ++
     (if reg.next.width == reg.width then [] else

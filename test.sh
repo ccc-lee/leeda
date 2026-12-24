@@ -1,29 +1,51 @@
 #!/bin/sh
 # leeda's tests: `lee test` (unit tests in tests/), then every example:
-# its tests in the simulator, and the generated Verilog under iverilog,
-# which must print the simulator's trace line for line.
-# LEE: the lee executable (default: lee on PATH).
+#   sim      its tests in the RTL simulator
+#   iverilog the word-level Verilog under iverilog prints the simulator's trace
+#   synth    the netlist; yosys reads the JSON back (read_json, check -assert)
+#   gatesim  the tests on the netlist (leeda's gate-level simulator)
+#   netlist  the netlist's structural Verilog under iverilog prints the same trace
+#   equiv    yosys proves the netlist equal to the RTL (unless the file says `-- equiv: skip`)
+# LEE: the lee executable (default: lee on PATH). --quick: skip gatesim.
 set -e
 cd "$(dirname "$0")"
 LEE="${LEE:-lee}"
 export LEE
+quick=0; [ "$1" = "--quick" ] && quick=1
 echo "using $("$LEE" --version)"
 "$LEE" test
 out="build/test"
 rm -rf "$out"; mkdir -p "$out"
 fail=0
+check() { # name, step, command...
+  n=$1; step=$2; shift 2
+  if "$@" > "$out/$n.$step.log" 2>&1; then printf ' %s' "$step"
+  else printf ' FAIL:%s\n' "$step"; tail -5 "$out/$n.$step.log"; fail=1; fi
+}
+same() { diff "$1" "$2" > /dev/null; }
+have() { command -v "$1" > /dev/null; }
 for f in examples/*.lee; do
   n=$(basename "$f" .lee)
-  if ! bin/leeda sim "$f" > "$out/$n.sim"; then cat "$out/$n.sim"; echo "FAIL sim $n"; fail=1; continue; fi
-  bin/leeda sim --trace "$f" | grep -v '^test ' > "$out/$n.trace"
-  if command -v iverilog >/dev/null; then
+  printf '%-10s' "$n"
+  check "$n" sim bin/leeda sim "$f"
+  bin/leeda sim --trace "$f" | grep -v '^test ' > "$out/$n.trace" || true
+  check "$n" synth bin/leeda synth -o "$out/$n.json" --verilog "$out/${n}_net.v" "$f"
+  if have iverilog; then
     bin/leeda verilog -o "$out/$n.v" --tb "$out/${n}_tb.v" "$f"
     iverilog -g2012 -o "$out/$n.vvp" "$out/$n.v" "$out/${n}_tb.v"
     vvp -n "$out/$n.vvp" | grep -v 'finish called' > "$out/$n.iv"
-    if diff "$out/$n.trace" "$out/$n.iv" > /dev/null; then echo "ok   $n: sim, iverilog agree"
-    else echo "FAIL $n: iverilog differs"; diff "$out/$n.trace" "$out/$n.iv" | head; fail=1; fi
-  else
-    echo "ok   $n: sim (no iverilog)"
+    check "$n" iverilog same "$out/$n.trace" "$out/$n.iv"
+    iverilog -g2012 -o "$out/${n}_net.vvp" "$out/${n}_net.v" "$out/${n}_tb.v"
+    vvp -n "$out/${n}_net.vvp" | grep -v 'finish called' > "$out/$n.niv"
+    check "$n" netlist same "$out/$n.trace" "$out/$n.niv"
   fi
+  [ $quick = 1 ] || check "$n" gatesim bin/leeda gatesim "$f"
+  if have yosys; then
+    check "$n" readback yosys -q -p "read_json $out/$n.json; hierarchy -check -top $n; check -assert"
+    if grep -q '^-- equiv: skip' "$f"; then printf ' (equiv skipped)'
+    else check "$n" equiv bin/leeda equiv "$f"; fi
+  fi
+  echo
 done
+[ $fail = 0 ] && echo "all ok" || echo "FAILED"
 exit $fail

@@ -1,0 +1,93 @@
+/-! Netlist writers: yosys JSON (`read_json`, nextpnr) and structural
+Verilog. Only live nodes (reachable from the outputs) are written. Signal ids
+are yosys bit numbers; the constants 0 and 1 are written `"0"` and `"1"`. -/
+import Std.HashMap
+import Leeda.Netlist
+import Leeda.Verilog
+
+namespace Leeda.Yosys
+
+def jstr (s : String) : String :=
+  "\"" ++ (s.replace "\\" "\\\\").replace "\"" "\\\"" ++ "\""
+
+def bitJ (i : Nat) : String := if i == 0 then "\"0\"" else if i == 1 then "\"1\"" else toString i
+
+def bitsJ (bs : List Nat) : String := "[" ++ ", ".intercalate (bs.map bitJ) ++ "]"
+
+def cellJ (name ty : String) (conns : List (String × Bool × Nat)) : String :=
+  "        " ++ jstr name ++ ": {\n          \"hide_name\": 1,\n          \"type\": " ++ jstr ty ++
+  ",\n          \"parameters\": {},\n          \"attributes\": {},\n          \"port_directions\": {" ++
+  ", ".intercalate (conns.map (fun c => jstr c.1 ++ ": " ++ (if c.2.1 then "\"output\"" else "\"input\""))) ++
+  "},\n          \"connections\": {" ++
+  ", ".intercalate (conns.map (fun c => jstr c.1 ++ ": " ++ bitsJ [c.2.2])) ++ "}\n        }"
+
+/-- The cell for node `i`, if it is a gate. -/
+def cellOf (clk i : Nat) : Node → Option String
+  | .not a => some (cellJ ("$not$" ++ toString i) "$_NOT_" [("A", false, a), ("Y", true, i)])
+  | .and a b => some (cellJ ("$and$" ++ toString i) "$_AND_" [("A", false, a), ("B", false, b), ("Y", true, i)])
+  | .or a b => some (cellJ ("$or$" ++ toString i) "$_OR_" [("A", false, a), ("B", false, b), ("Y", true, i)])
+  | .xor a b => some (cellJ ("$xor$" ++ toString i) "$_XOR_" [("A", false, a), ("B", false, b), ("Y", true, i)])
+  | .mux s a b => some (cellJ ("$mux$" ++ toString i) "$_MUX_"
+      [("A", false, b), ("B", false, a), ("S", false, s), ("Y", true, i)])
+  | .dff _ _ _ d => some (cellJ ("$dff$" ++ toString i) "$_DFF_P_" [("C", false, clk), ("D", false, d), ("Q", true, i)])
+  | _ => none
+
+def portJ (name dir : String) (bs : List Nat) : String :=
+  "        " ++ jstr name ++ ": {\"direction\": " ++ jstr dir ++ ", \"bits\": " ++ bitsJ bs ++ "}"
+
+def netJ (name : String) (bs : List Nat) : String :=
+  "        " ++ jstr name ++ ": {\"hide_name\": 0, \"bits\": " ++ bitsJ bs ++ ", \"attributes\": {}}"
+
+/-- The netlist as yosys JSON, one module, ports `clk`, `rst`, inputs, outputs. -/
+def json (n : Netlist) : String :=
+  let clk := n.nodes.size
+  let live := n.live
+  let ports := [portJ "clk" "input" [clk]] ++ n.inputs.map (fun p => portJ p.1 "input" p.2) ++
+    n.outputs.map (fun p => portJ p.1 "output" p.2)
+  let cells := (List.range n.nodes.size).filterMap (fun i =>
+    if live.contains i then cellOf clk i (n.node i) else none)
+  let portNames := ["clk"] ++ n.inputs.map (fun p => p.1) ++ n.outputs.map (fun p => p.1)
+  let named := n.names.filter (fun p => !portNames.contains p.1 && p.2.all (fun b => live.contains b || b < 2))
+  let nets := [netJ "clk" [clk]] ++ n.inputs.map (fun p => netJ p.1 p.2) ++
+    n.outputs.map (fun p => netJ p.1 p.2) ++ named.map (fun p => netJ p.1 p.2)
+  "{\n  \"creator\": \"leeda\",\n  \"modules\": {\n    " ++ jstr n.name ++ ": {\n" ++
+  "      \"attributes\": {\"top\": \"00000000000000000000000000000001\"},\n" ++
+  "      \"ports\": {\n" ++ ",\n".intercalate ports ++ "\n      },\n" ++
+  "      \"cells\": {\n" ++ ",\n".intercalate cells ++ "\n      },\n" ++
+  "      \"netnames\": {\n" ++ ",\n".intercalate nets ++ "\n      }\n    }\n  }\n}\n"
+
+-- ---- structural Verilog ----
+
+def sigV (i : Nat) : String := if i == 0 then "1'b0" else if i == 1 then "1'b1" else "n" ++ toString i
+
+def catV (bs : List Nat) : String :=
+  match bs with
+  | [b] => sigV b
+  | _ => "{" ++ ", ".intercalate (bs.reverse.map sigV) ++ "}"
+
+/-- The netlist as structural Verilog: one `assign` per gate, one `always` per flip-flop. -/
+def verilog (n : Netlist) : String :=
+  let live := n.live
+  let ports := ["input clk"] ++ n.inputs.map (fun p => "input " ++ Verilog.range p.2.length ++ Verilog.ident p.1) ++
+    n.outputs.map (fun p => "output " ++ Verilog.range p.2.length ++ Verilog.ident p.1)
+  let lines := (List.range n.nodes.size).filterMap (fun i =>
+    if !live.contains i then none else
+    match n.node i with
+    | .input p b =>
+      let w := ((n.inputs.find? (fun q => q.1 == p)).map (fun q => q.2.length)).getD 1
+      some ("  wire n" ++ toString i ++ " = " ++ Verilog.ident p ++ (if w == 1 then "" else "[" ++ toString b ++ "]") ++ ";")
+    | .not a => some ("  wire n" ++ toString i ++ " = ~" ++ sigV a ++ ";")
+    | .and a b => some ("  wire n" ++ toString i ++ " = " ++ sigV a ++ " & " ++ sigV b ++ ";")
+    | .or a b => some ("  wire n" ++ toString i ++ " = " ++ sigV a ++ " | " ++ sigV b ++ ";")
+    | .xor a b => some ("  wire n" ++ toString i ++ " = " ++ sigV a ++ " ^ " ++ sigV b ++ ";")
+    | .mux s a b => some ("  wire n" ++ toString i ++ " = " ++ sigV s ++ " ? " ++ sigV a ++ " : " ++ sigV b ++ ";")
+    | .dff _ _ _ d => some ("  reg n" ++ toString i ++ ";\n  always @(posedge clk) n" ++ toString i ++ " <= " ++ sigV d ++ ";")
+    | .const _ => none)
+  let outs := n.outputs.map (fun p => "  assign " ++ Verilog.ident p.1 ++ " = " ++ catV p.2 ++ ";")
+  let portNames := n.inputs.map (fun p => p.1) ++ n.outputs.map (fun p => p.1)
+  let named := (n.names.filter (fun p => !portNames.contains p.1 && p.2.all (fun b => live.contains b || b < 2))).map
+    (fun p => "  wire " ++ Verilog.range p.2.length ++ Verilog.ident p.1 ++ " = " ++ catV p.2 ++ ";")
+  "module " ++ Verilog.ident n.name ++ "(" ++ ", ".intercalate ports ++ ");\n" ++
+    String.join ((lines ++ named ++ outs).map (fun l => l ++ "\n")) ++ "endmodule\n"
+
+end Leeda.Yosys

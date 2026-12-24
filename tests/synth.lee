@@ -1,0 +1,54 @@
+-- Synthesis: cell counts, constant folding, structural hashing, and the
+-- gate-level simulator against the RTL simulator.
+import Leeda
+open Leeda
+
+def add4 : Module := Module.build "add4" do
+  let a ← input "a" 4
+  let b ← input "b" 4
+  output "s" (a + b)
+
+#eval (Synth.synth add4).prune.stats
+-- expect: [("$_AND_", 5), ("$_OR_", 2), ("$_XOR_", 7)]
+
+-- a & 0, a ^ a and x == x fold to constants: no cells at all
+def folds : Module := Module.build "folds" do
+  let a ← input "a" 8
+  output "z" (a &&& 0)
+  output "x" (a ^^^ a)
+  output "e" (a === a)
+
+#eval (Synth.synth folds).prune.cellCount
+-- expect: 0
+
+-- the same expression twice is built once
+def shared : Module := Module.build "shared" do
+  let a ← input "a" 8
+  let b ← input "b" 8
+  output "p" (a + b)
+  output "q" (a + b)
+
+#eval (Synth.synth shared).prune.cellCount == (Synth.synth (Module.build "one" do
+  let a ← input "a" 8
+  let b ← input "b" 8
+  output "p" (a + b))).prune.cellCount
+-- expect: true
+
+def cnt : Module := Module.build "cnt" do
+  let en ← input "en" 1
+  let q ← reg "q" 3 5
+  q <== mux en (q - 1) q
+  output "q_out" q
+
+def cntTest : Test := Test.build "cnt" cnt do
+  poke "en" 1
+  peek "q_out"
+  ticks 2
+  peek "q_out"
+  ticks 4
+  peek "q_out"
+
+#eval cntTest.run.trace == (GateSim.run (Synth.synth cnt) cntTest).1
+-- expect: true
+#eval (GateSim.run (Synth.synth cnt) cntTest).1
+-- expect: ["0 q_out 5", "2 q_out 3", "6 q_out 7"]

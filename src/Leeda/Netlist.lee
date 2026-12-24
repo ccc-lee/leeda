@@ -1,0 +1,150 @@
+/-! The gate-level netlist: one-bit nodes, the boundary between the language
+side (IR, synthesis) and the back end (writers, gate simulation, FPGA, ASIC).
+The node kinds are yosys's internal cells (`$_NOT_`, `$_AND_`, `$_OR_`,
+`$_XOR_`, `$_MUX_`, `$_DFF_P_`). A signal is a node id: 0 and 1 are the
+constants. Nodes are made through `mk…`, which fold constants and share
+structurally equal nodes (structural hashing). -/
+import Std.HashMap
+
+namespace Leeda
+
+inductive Node where
+  | const (b : Bool)
+  /-- bit `bit` of input port `port` -/
+  | input (port : String) (bit : Nat)
+  | not (a : Nat)
+  | and (a b : Nat)
+  | or (a b : Nat)
+  | xor (a b : Nat)
+  /-- `s ? a : b` -/
+  | mux (s a b : Nat)
+  /-- a flip-flop on the rising clock edge: register `name` bit `bit`, value
+  after reset `init` (the reset itself is logic on `d`), next value `d` -/
+  | dff (name : String) (bit : Nat) (init : Bool) (d : Nat)
+  deriving BEq, Repr, Inhabited
+
+structure Netlist where
+  name : String
+  /-- node `i` is `nodes[i]`; 0 and 1 are the constants -/
+  nodes : Array Node
+  inputs : List (String × List Nat)
+  outputs : List (String × List Nat)
+  /-- named signals worth keeping (registers, wires), for the writers -/
+  names : List (String × List Nat)
+  /-- structural hashing: a gate's key to its id -/
+  hash : HashMap Nat Nat
+
+def Netlist.empty (name : String) : Netlist :=
+  { name := name, nodes := Array.ofList [.const false, .const true], inputs := [], outputs := [],
+    names := [], hash := HashMap.empty }
+
+def Netlist.node (n : Netlist) (i : Nat) : Node := n.nodes.getD i (.const false)
+
+/-- Adds a node, returning its id. -/
+def Netlist.push (n : Netlist) (x : Node) : Nat × Netlist :=
+  (n.nodes.size, { n with nodes := n.nodes.push x })
+
+def keyBase : Nat := 2 ^ 32
+def gateKey (op a b c : Nat) : Nat := ((op * keyBase + a) * keyBase + b) * keyBase + c
+
+/-- The node for key `k`, made by `x` if there is none yet. -/
+def Netlist.hashed (n : Netlist) (k : Nat) (x : Node) : Nat × Netlist :=
+  match n.hash.get? k with
+  | some i => (i, n)
+  | none =>
+    let r := n.push x
+    (r.1, { r.2 with hash := r.2.hash.insert k r.1 })
+
+def Netlist.isNotOf (n : Netlist) (a b : Nat) : Bool :=
+  match n.node a with
+  | .not x => x == b
+  | _ => false
+
+def Netlist.mkNot (n : Netlist) (a : Nat) : Nat × Netlist :=
+  if a == 0 then (1, n) else if a == 1 then (0, n) else
+  match n.node a with
+  | .not x => (x, n)
+  | _ => n.hashed (gateKey 1 a 0 0) (.not a)
+
+def Netlist.mkAnd (n : Netlist) (a b : Nat) : Nat × Netlist :=
+  if a == 0 || b == 0 then (0, n) else if a == 1 then (b, n) else if b == 1 then (a, n)
+  else if a == b then (a, n) else if n.isNotOf a b || n.isNotOf b a then (0, n)
+  else
+    let x := Nat.min a b
+    let y := Nat.max a b
+    n.hashed (gateKey 2 x y 0) (.and x y)
+
+def Netlist.mkOr (n : Netlist) (a b : Nat) : Nat × Netlist :=
+  if a == 1 || b == 1 then (1, n) else if a == 0 then (b, n) else if b == 0 then (a, n)
+  else if a == b then (a, n) else if n.isNotOf a b || n.isNotOf b a then (1, n)
+  else
+    let x := Nat.min a b
+    let y := Nat.max a b
+    n.hashed (gateKey 3 x y 0) (.or x y)
+
+def Netlist.mkXor (n : Netlist) (a b : Nat) : Nat × Netlist :=
+  if a == 0 then (b, n) else if b == 0 then (a, n) else if a == b then (0, n)
+  else if a == 1 then n.mkNot b else if b == 1 then n.mkNot a
+  else if n.isNotOf a b || n.isNotOf b a then (1, n)
+  else
+    let x := Nat.min a b
+    let y := Nat.max a b
+    n.hashed (gateKey 4 x y 0) (.xor x y)
+
+def Netlist.mkMux (n : Netlist) (s a b : Nat) : Nat × Netlist :=
+  if s == 1 then (a, n) else if s == 0 then (b, n) else if a == b then (a, n)
+  else if a == 1 && b == 0 then (s, n) else if a == 0 && b == 1 then n.mkNot s
+  else if a == 0 then
+    let r := n.mkNot s
+    r.2.mkAnd r.1 b
+  else if b == 0 then n.mkAnd s a
+  else if a == 1 then n.mkOr s b
+  else if b == 1 then
+    let r := n.mkNot s
+    r.2.mkOr r.1 a
+  else n.hashed (gateKey 5 s a b) (.mux s a b)
+
+/-- How many nodes of each kind: (`$_NOT_`, …) names and counts, nonzero only. -/
+def Netlist.stats (n : Netlist) : List (String × Nat) :=
+  let c := n.nodes.foldl (fun (acc : Nat × Nat × Nat × Nat × Nat × Nat) x =>
+    let (no, an, o, xo, mu, df) := acc
+    match x with
+    | .not _ => (no + 1, an, o, xo, mu, df)
+    | .and _ _ => (no, an + 1, o, xo, mu, df)
+    | .or _ _ => (no, an, o + 1, xo, mu, df)
+    | .xor _ _ => (no, an, o, xo + 1, mu, df)
+    | .mux _ _ _ => (no, an, o, xo, mu + 1, df)
+    | .dff _ _ _ _ => (no, an, o, xo, mu, df + 1)
+    | _ => acc) (0, 0, 0, 0, 0, 0)
+  let (no, an, o, xo, mu, df) := c
+  [("$_NOT_", no), ("$_AND_", an), ("$_OR_", o), ("$_XOR_", xo), ("$_MUX_", mu), ("$_DFF_P_", df)].filter
+    (fun p => p.2 != 0)
+
+/-- Nodes reachable from the outputs and the flip-flops' inputs; the rest is
+dead logic (the writers skip it). -/
+partial def Netlist.liveFrom (n : Netlist) : List Nat → HashMap Nat Bool → HashMap Nat Bool
+  | [], seen => seen
+  | i :: rest, seen =>
+    if seen.contains i then n.liveFrom rest seen else
+    let seen := seen.insert i true
+    match n.node i with
+    | .not a => n.liveFrom (a :: rest) seen
+    | .and a b => n.liveFrom (a :: b :: rest) seen
+    | .or a b => n.liveFrom (a :: b :: rest) seen
+    | .xor a b => n.liveFrom (a :: b :: rest) seen
+    | .mux s a b => n.liveFrom (s :: a :: b :: rest) seen
+    | .dff _ _ _ d => n.liveFrom (d :: rest) seen
+    | _ => n.liveFrom rest seen
+
+def Netlist.live (n : Netlist) : HashMap Nat Bool :=
+  n.liveFrom (n.outputs.foldl (fun (acc : List Nat) o => acc ++ o.2) []) HashMap.empty
+
+/-- Dead nodes replaced by constants (ids are kept). -/
+def Netlist.prune (n : Netlist) : Netlist :=
+  let live := n.live
+  { n with nodes := Array.ofList ((List.range n.nodes.size).map (fun i =>
+      if live.contains i then n.node i else Node.const false)) }
+
+def Netlist.cellCount (n : Netlist) : Nat := n.stats.foldl (fun a p => a + p.2) 0
+
+end Leeda

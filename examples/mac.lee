@@ -1,0 +1,43 @@
+-- equiv: skip (16-bit multiplier: yosys equiv_induct does not finish)
+/-! A multiply-accumulate unit with a parity / popcount-style flag and a
+byte swap: exercises mul, concat, slices, shifts and reductions. -/
+import Leeda
+open Leeda
+
+def mac : Module := Module.build "mac" do
+  let a ← input "a" 8
+  let b ← input "b" 8
+  let clr ← input "clr" 1
+  let acc ← reg "acc" 16 0
+  let p ← node (Sig.zext a 16 * Sig.zext b 16)
+  acc <== mux clr 0 (acc + p)
+  output "total" acc
+  output "swapped" (Sig.slice acc 0 8 ++: Sig.slice acc 8 8)
+  output "half" (acc.shr 1)
+  output "odd" acc.parity
+  output "nonzero" acc.any
+  output "full" acc.all
+  output "neg" (acc.lts 0)
+
+def macTest : Test := Test.build "mac" mac do
+  poke "a" 200
+  poke "b" 250
+  tick
+  expect "total" 50000
+  peek "swapped"
+  peek "half"
+  peek "odd"
+  expect "neg" 1
+  tick
+  expect "total" 34464
+  poke "clr" 1
+  tick
+  expect "total" 0
+  expect "nonzero" 0
+  poke "clr" 0
+  poke "a" 255
+  poke "b" 255
+  ticks 3
+  peek "total"
+  peek "full"
+  peek "odd"

@@ -4,6 +4,9 @@ the file's text followed by
 import Leeda.Ir
 import Leeda.Sim
 import Leeda.Verilog
+import Leeda.Synth
+import Leeda.Yosys
+import Leeda.GateSim
 
 namespace Leeda.Driver
 
@@ -129,7 +132,115 @@ def cmdVerilog (mods : List (String × Module)) (tests : List (String × Test)) 
         return 1
     | none => return 0
 
-def usage : String := "usage: leeda <sim|list|check|verilog> [options] FILE.lee"
+def cmdSynth (mods : List (String × Module)) (args : List String) : IO Nat := do
+  match pickTop mods args with
+  | none =>
+    IO.eprintln "leeda synth: no module (or no module named by --top)"
+    return 1
+  | some m =>
+    let errs := problems m
+    if !errs.isEmpty then
+      for e in errs do
+        IO.eprintln ("error: " ++ e)
+      return 1
+    let n := Synth.synth m
+    let n2 := n.prune
+    IO.println ("module " ++ m.name ++ ": " ++ toString n2.cellCount ++ " cells")
+    for (k, c) in n2.stats do
+      IO.println ("  " ++ String.rightpad 10 ' ' k ++ toString c)
+    match opt ["-o", "--json"] args with
+    | some p => let _ ← writeOut p (Yosys.json n)
+    | none => pure ()
+    match opt ["--verilog"] args with
+    | some p => let _ ← writeOut p (Yosys.verilog n)
+    | none => pure ()
+    return 0
+
+/-- The module a command works on, checked; prints the problems. -/
+def checkedTop (cmd : String) (mods : List (String × Module)) (args : List String) : IO (Option Module) := do
+  match pickTop mods args with
+  | none =>
+    IO.eprintln ("leeda " ++ cmd ++ ": no module (or no module named by --top)")
+    return none
+  | some m =>
+    let errs := problems m
+    for e in errs do
+      IO.eprintln ("error: " ++ e)
+    return (if errs.isEmpty then some m else none)
+
+def cmdGatesim (tests : List (String × Test)) (args : List String) : IO Nat := do
+  let wanted := opts ["--test"] args
+  let sel := if wanted.isEmpty then tests else tests.filter (fun t => wanted.contains t.1)
+  if sel.isEmpty then
+    IO.eprintln "leeda gatesim: no tests"
+    return 1
+  let mut failed := 0
+  for (name, t) in sel do
+    let errs := problems t.top
+    if !errs.isEmpty then
+      for e in errs do
+        IO.eprintln ("error: " ++ e)
+      failed := failed + 1
+    else
+      let n := Synth.synth t.top
+      let r := GateSim.run n t
+      if flag ["--trace"] args then
+        for l in r.1 do
+          IO.println l
+      if r.2.isEmpty then
+        IO.println ("test " ++ name ++ ": ok on the netlist (" ++ toString n.prune.cellCount ++ " cells)")
+      else
+        IO.println ("test " ++ name ++ ": FAILED on the netlist")
+        for e in r.2 do
+          IO.println ("  " ++ e)
+        failed := failed + 1
+  return (if failed == 0 then 0 else 1)
+
+/-- The yosys script that proves the netlist (gate) equal to the RTL (gold). -/
+def equivScript (top dir : String) : String :=
+  let t := Verilog.ident top
+  "read_verilog " ++ Path.join dir "gold.v" ++ "\nprep -top " ++ t ++ "\nrename " ++ t ++ " gold\ndesign -stash gold\n" ++
+  "read_json " ++ Path.join dir "gate.json" ++ "\nrename " ++ t ++ " gate\ndesign -stash gate\n" ++
+  "design -copy-from gold -as gold gold\ndesign -copy-from gate -as gate gate\n" ++
+  "equiv_make gold gate equiv\nhierarchy -top equiv\nequiv_simple -seq 2\nequiv_induct -seq 2\n" ++
+  "equiv_status -assert\n"
+
+def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := do
+  match ← checkedTop "equiv" mods args with
+  | none => return 1
+  | some m =>
+    let stamp ← IO.monoNanosNow
+    let tmp := (← IO.getEnv "TMPDIR").getD "/tmp"
+    let dir := (opt ["--keep"] args).getD (Path.join tmp ("leeda-equiv-" ++ toString stamp))
+    let _ ← IO.FS.createDirAll dir
+    let n := Synth.synth m
+    IO.writeFile (Path.join dir "gold.v") (Verilog.module m)
+    IO.writeFile (Path.join dir "gate.json") (Yosys.json n)
+    IO.writeFile (Path.join dir "equiv.ys") (equivScript m.name dir)
+    let secs := (opt ["--timeout"] args).getD "60"
+    let r ← IO.Process.output { cmd := "sh", args := ["-c",
+      "if command -v timeout >/dev/null; then exec timeout " ++ secs ++ " yosys -q -s \"$0\"; else exec yosys -q -s \"$0\"; fi",
+      Path.join dir "equiv.ys"] }
+    if (opt ["--keep"] args).isNone then
+      let _ ← IO.FS.removeAll dir
+    match r with
+    | .error e =>
+      IO.eprintln ("leeda equiv: cannot run yosys: " ++ toString e)
+      return 2
+    | .ok o =>
+      if o.exitCode == 0 then
+        IO.println ("module " ++ m.name ++ ": netlist (" ++ toString n.prune.cellCount ++
+          " cells) is equivalent to the RTL (yosys equiv_induct)")
+        return 0
+      if o.exitCode == 124 then
+        IO.println ("module " ++ m.name ++ ": unknown (yosys gave no answer in " ++ secs ++ " s)")
+        return 3
+      IO.println ("module " ++ m.name ++ ": NOT proven equivalent")
+      IO.print o.stdout
+      IO.print o.stderr
+      return 1
+
+def usage : String := "usage: leeda <sim|list|check|verilog|synth|gatesim|equiv> [options] FILE.lee"
 
 def main (mods : List (String × Module)) (tests : List (String × Test)) : IO Unit := do
   let raw ← IO.getArgs
@@ -141,6 +252,9 @@ def main (mods : List (String × Module)) (tests : List (String × Test)) : IO U
     else if cmd == "list" then cmdList mods tests
     else if cmd == "check" then cmdCheck mods
     else if cmd == "verilog" then cmdVerilog mods tests rest
+    else if cmd == "synth" then cmdSynth mods rest
+    else if cmd == "gatesim" then cmdGatesim tests rest
+    else if cmd == "equiv" then cmdEquiv mods rest
     else do
       IO.eprintln usage
       pure 2
