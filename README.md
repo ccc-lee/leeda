@@ -36,6 +36,14 @@ bin/leeda check examples/alu.lee
 Needs Lee (`LEE=/path/to/lee`, default `lee` on `PATH`; tested with the version `./test.sh` prints) and,
 for the cross-checks, iverilog (later: yosys, nextpnr-ice40).
 
+## 網頁介面
+
+```bash
+bin/leeda serve --open      # http://127.0.0.1:8137/
+```
+
+編輯設計、模擬（波形）、Verilog、合成、閘級模擬、等價證明、iCE40 流程與下載產出檔，都在同一頁；伺服器是 `web/serve.py`（只用 Python 標準函式庫，只聽本機）。
+
 ## License
 
 MIT

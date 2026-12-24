@@ -65,5 +65,7 @@ if have yosys; then
     else echo "ok   a broken netlist is refuted (equiv --method $m)"; fi
   done
 fi
+# the web UI's server (web/serve.py) through its API
+if python3 web/test.py 2> "$out/web.log"; then :; else fail=1; tail -5 "$out/web.log"; fi
 [ $fail = 0 ] && echo "all ok" || echo "FAILED"
 exit $fail

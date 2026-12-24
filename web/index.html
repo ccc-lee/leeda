@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>leeda</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>leeda <small>Lee 的 EDA 工具鏈</small></h1>
+  <select id="example" title="範例"></select>
+  <span class="sep"></span>
+  <button id="cmdCheck" title="寬度、名稱檢查（check）">檢查</button>
+  <button id="cmdSim" class="primary" title="RTL 模擬（sim），Ctrl+Enter">▶ 模擬</button>
+  <select id="test" title="測試"></select>
+  <span class="sep"></span>
+  <button id="cmdVerilog" title="產生 Verilog（verilog）">Verilog</button>
+  <button id="cmdSynth" title="合成成閘級網表（synth）">合成</button>
+  <button id="cmdGatesim" title="在網表上跑測試（gatesim）">閘級模擬</button>
+  <button id="cmdEquiv" title="yosys 證明網表等於 RTL（equiv）">等價</button>
+  <button id="cmdFpga" title="iCE40：LUT 對映、nextpnr、icepack（fpga）">FPGA</button>
+  <select id="top" title="頂層模組"></select>
+  <select id="arch" title="網表">
+    <option value="">閘</option>
+    <option value="ice40">iCE40 LUT</option>
+  </select>
+  <select id="device" title="iCE40 晶片與封裝">
+    <option value="up5k/sg48">UP5K sg48</option>
+    <option value="hx8k/ct256">HX8K ct256</option>
+    <option value="hx1k/tq144">HX1K tq144</option>
+    <option value="lp1k/qn84">LP1K qn84</option>
+  </select>
+  <span id="status"></span>
+</header>
+<main>
+  <section class="col">
+    <div class="panel grow">
+      <div class="row top">
+        <h2 id="fileName">design.lee</h2>
+        <span class="spacer"></span>
+        <button class="small" id="revert" title="還原成範例原文">還原</button>
+        <button class="small" id="download" title="下載這個設計">⬇ .lee</button>
+      </div>
+      <div id="edwrap">
+        <pre id="gutter"></pre>
+        <textarea id="editor" spellcheck="false" wrap="off"></textarea>
+      </div>
+    </div>
+  </section>
+  <section class="col">
+    <div id="banner" class="hidden"></div>
+    <div class="panel grow">
+      <div id="tabs">
+        <button data-tab="out" class="cur">輸出</button>
+        <button data-tab="wave">波形</button>
+        <button data-tab="verilog">Verilog</button>
+        <button data-tab="netlist">網表</button>
+        <button data-tab="fpga">FPGA</button>
+        <span class="spacer"></span>
+        <span id="files"></span>
+      </div>
+      <div id="tab-out" class="tab"><pre id="argv" class="dim"></pre><pre id="out"></pre><pre id="err"></pre></div>
+      <div id="tab-wave" class="tab hidden">
+        <div class="row">
+          <button class="small" id="zoomIn">＋</button>
+          <button class="small" id="zoomOut">－</button>
+          <button class="small" id="zoomFit">全部</button>
+          <select id="radix" class="small"><option value="16">hex</option><option value="10">dec</option><option value="2">bin</option></select>
+          <span id="waveInfo" class="small"></span>
+        </div>
+        <div id="wave"></div>
+      </div>
+      <div id="tab-verilog" class="tab hidden"><pre id="verilog" class="code"></pre></div>
+      <div id="tab-netlist" class="tab hidden"><div id="netstats"></div><pre id="netlist" class="code"></pre></div>
+      <div id="tab-fpga" class="tab hidden"><div id="fpgastats"></div><pre id="fpga" class="code"></pre></div>
+    </div>
+  </section>
+</main>
+<script src="wave.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
