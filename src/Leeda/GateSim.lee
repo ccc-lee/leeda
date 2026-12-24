@@ -58,7 +58,8 @@ port's data input takes the word before the edge, then the write. -/
 def ramEdge (n : Netlist) (vs : Array Bool) (rams : List Bram.Ram) (s : GState) : GState :=
   rams.foldl (fun (st : GState) ram =>
     let inputs := ram.reads.foldl (fun (acc : HashMap String Nat) rp =>
-      acc.insert rp.1 (s.words.getD (memKey ram.name (portWord n vs rp.2)) 0)) st.inputs
+      let i := portWord n vs rp.2
+      acc.insert rp.1 ((s.words.get? (memKey ram.name i)).getD (ram.init.getD i 0))) st.inputs
     let words := if portWord n vs ram.we == 0 then st.words else
       st.words.insert (memKey ram.name (portWord n vs ram.waddr)) (portWord n vs ram.wdata)
     { st with inputs := inputs, words := words }) s

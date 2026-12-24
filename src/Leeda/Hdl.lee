@@ -216,6 +216,12 @@ def mem (name : String) (depth n : Nat) : Build (Mem n) := do
   St.modify (fun s => { s with mems := s.mems ++ [{ name := name, width := n, depth := depth }] })
   return { name := name, depth := depth }
 
+/-- A memory whose words start as `init` (the rest 0): a ROM when nothing
+writes it, or a RAM with initial contents (a program). -/
+def memInit (name : String) (depth n : Nat) (init : List Nat) : Build (Mem n) := do
+  St.modify (fun s => { s with mems := s.mems ++ [{ name := name, width := n, depth := depth, init := init }] })
+  return { name := name, depth := depth }
+
 /-- The word at `addr`, in the same cycle (0 beyond the depth). -/
 def Mem.read {n k : Nat} (m : Mem n) (addr : Sig k) : Sig n := ⟨.memRead m.name n addr.e⟩
 

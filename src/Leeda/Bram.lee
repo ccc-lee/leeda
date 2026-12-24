@@ -1,5 +1,5 @@
 /-! Block RAM extraction for iCE40. A memory whose every read is a
-synchronous read port (`Mem.readSync`), with one write port and at most 256
+synchronous read port (`Mem.readSync`), with at most one write port and 256
 words, matches `SB_RAM40_4K` in its 256 × 16 mode exactly: the read register
 takes the word before the edge's write, starts at 0 and is not reset. Such a
 memory is taken out of the module before synthesis: its read ports become
@@ -20,6 +20,8 @@ structure Ram where
   wdata : String
   /-- the read ports: the data input and its address output (8 bits) -/
   reads : List (String × String)
+  /-- initial contents (word `i`, 0 beyond) -/
+  init : List Nat := []
   deriving BEq, Repr, Inhabited
 
 /-- Block RAM cells a memory takes: one per 16 bits of width, per read port. -/
@@ -36,7 +38,7 @@ def memExprs (mem : Memory) : List Expr :=
 /-- Whether memory `mem` of module `m` can be a block RAM. -/
 def fits (m : Module) (mem : Memory) : Bool :=
   let others := Module.exprs m ++ m.mems.foldl (fun acc mm => acc ++ memExprs mm) []
-  mem.depth ≤ 256 && mem.depth > 0 && mem.writes.length == 1 && !mem.reads.isEmpty &&
+  mem.depth ≤ 256 && mem.depth > 0 && mem.writes.length ≤ 1 && !mem.reads.isEmpty &&
     -- no asynchronous read anywhere
     !(others.any (fun e => e.refs.contains mem.name)) &&
     -- addresses of at most 8 bits (wider ones would wrap around in the block)
@@ -51,7 +53,8 @@ def extract (m : Module) : Module × List Ram :=
   let rams := picked.map (fun mem =>
     ({ name := mem.name, width := mem.width, depth := mem.depth, we := mem.name ++ "__we",
        waddr := mem.name ++ "__waddr", wdata := mem.name ++ "__wdata",
-       reads := mem.reads.map (fun r => (r.1, r.1 ++ "__raddr")) } : Ram))
+       reads := mem.reads.map (fun r => (r.1, r.1 ++ "__raddr")),
+       init := (List.range mem.depth).map mem.word0 } : Ram))
   let ins := picked.foldl (fun acc mem => acc ++ mem.reads.map (fun r => ({ name := r.1, width := mem.width } : Port))) []
   let outs := picked.foldl (fun (acc : List (String × Expr)) mem =>
     match mem.writes with
@@ -60,7 +63,9 @@ def extract (m : Module) : Module × List Ram :=
       let en2 := if 2 ^ a.width ≤ mem.depth then en else .and en (.ult a (.const a.width mem.depth))
       acc ++ [(mem.name ++ "__we", en2), (mem.name ++ "__waddr", addr8 a), (mem.name ++ "__wdata", d)] ++
         mem.reads.map (fun r => (r.1 ++ "__raddr", addr8 r.2))
-    | _ => acc) []
+    -- a ROM: the write port is never enabled
+    | _ => acc ++ [(mem.name ++ "__we", .const 1 0), (mem.name ++ "__waddr", .const 8 0),
+        (mem.name ++ "__wdata", .const mem.width 0)] ++ mem.reads.map (fun r => (r.1 ++ "__raddr", addr8 r.2))) []
   ({ m with inputs := m.inputs ++ ins, outputs := m.outputs ++ outs,
             mems := m.mems.filter (fun mem => !(fits m mem)) }, rams)
 

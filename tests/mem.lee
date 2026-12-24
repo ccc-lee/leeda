@@ -77,3 +77,42 @@ def syncReadTest : Test := Test.build "syncread" syncRead do
 -- an asynchronous read keeps the memory in logic
 #eval (Bram.extract twoPorts).2.length
 -- expect: 0
+
+-- Initial contents: a RAM starts from them, a ROM (no write port) keeps them and synthesizes to constants.
+def withInit : Module := Module.build "withinit" do
+  let we ← input "we" 1
+  let a ← input "a" 2
+  let ram ← memInit "ram" 4 8 [5, 6, 300]
+  ram.write we a 9
+  let rom ← memInit "rom" 4 8 [1, 2, 3, 4]
+  output "q" (ram.read a)
+  output "r" (rom.read a)
+
+def withInitTest : Test := Test.build "withinit" withInit do
+  poke "a" 2
+  expect "q" 44            -- 300 truncated to 8 bits
+  expect "r" 3
+  poke "a" 3
+  expect "q" 0             -- beyond the list
+  poke "we" 1
+  tick
+  expect "q" 9
+  expect "r" 4
+
+#eval (withInitTest.run).errors
+-- expect: []
+
+#eval (GateSim.run (Synth.synth withInit) [] withInitTest).2
+-- expect: []
+
+-- the ROM has no flip-flops: only the RAM's 4 words of 8 bits
+#eval ((Synth.synth withInit).names.filter (fun p => p.1.startsWith "rom")).length
+-- expect: 0
+
+-- a ROM read synchronously is a block RAM with its contents
+#eval (Bram.extract (Module.build "r" do
+    let a ← input "a" 2
+    let rom ← memInit "rom" 4 8 [1, 2, 3, 4]
+    let q ← rom.readSync a
+    output "q" q)).2.map (fun r => (r.name, r.init))
+-- expect: [("rom", [1, 2, 3, 4])]

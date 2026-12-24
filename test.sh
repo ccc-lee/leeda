@@ -108,6 +108,14 @@ if have yosys; then
        vvp -n "$out/rf_ice.vvp" | grep -v 'finish called' | diff -q - "$out/regfile.trace" > /dev/null
     then echo "ok   regfile: block RAM placed and routed; agrees with yosys's SB_RAM40_4K model"
     else echo "FAIL regfile: block RAM flow"; tail -5 "$out/rf.log"; fail=1; fi
+    # a ROM in block RAM: its contents in the INIT parameters, read back by yosys's cell model
+    if bin/leeda fpga --asc "$out/sine.asc" -o "$out/sine.json" examples/sine.lee > "$out/sine.log" 2>&1 &&
+       grep -q "1 SB_RAM40_4K" "$out/sine.log" &&
+       yosys -q -p "read_verilog -lib $cells_sim; read_json $out/sine.json; write_verilog -noattr $out/sine_ice.v" &&
+       iverilog -g2012 -o "$out/sine_ice.vvp" "$out/sine_ice.v" "$out/sine_sineTest_tb.v" "$cells_sim" 2> /dev/null &&
+       vvp -n "$out/sine_ice.vvp" | grep -v 'finish called' | diff -q - "$out/sine.trace" > /dev/null
+    then echo "ok   sine: a ROM in block RAM, its INIT parameters agree with yosys's SB_RAM40_4K model"
+    else echo "FAIL sine: ROM in block RAM"; tail -5 "$out/sine.log"; fail=1; fi
     # the RV32I processor on the HX8K: memory and register file in block RAM, timing met at 12 MHz,
     # and every program of its test benches on the mapping under yosys's iCE40 cell models
     if bin/leeda fpga --device hx8k --package ct256 --asc "$out/rv.asc" -o "$out/rv.json" examples/rv32i.lee > "$out/rv.log" 2>&1 &&

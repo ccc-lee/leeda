@@ -551,6 +551,17 @@ def zeros32 : String := "00000000000000000000000000000000"
 def binStr32 (v : Nat) : String :=
   String.join ((List.range 32).reverse.map (fun i => if bitOf v i then "1" else "0"))
 
+/-- The `INIT_0` … `INIT_F` parameters of block `blk` (bits `16·blk` … of the
+words): `INIT_k` holds words `16k` … `16k + 15`, word `16k + j` in its bits
+`16j` … `16j + 15`. Only the nonzero ones. -/
+def initParams (ram : Bram.Ram) (blk : Nat) : String :=
+  let slice := fun (i : Nat) => (ram.init.getD i 0 / 2 ^ (16 * blk)) % 65536
+  String.join ((List.range 16).filterMap (fun k =>
+    let v := (List.range 16).foldl (fun acc j => acc + slice (16 * k + j) * 2 ^ (16 * j)) 0
+    if v == 0 then none else
+    some (", \"INIT_" ++ String.mk [("0123456789ABCDEF".toList.getD k '0')] ++ "\": \"" ++
+      String.join ((List.range 256).reverse.map (fun b => if bitOf v b then "1" else "0")) ++ "\"")))
+
 /-- The `SB_RAM40_4K` cells (256 × 16) of the block RAMs: per read port, one
 cell per 16 bits of width, all written alike. Unused data outputs get bit
 numbers from `fresh` on. -/
@@ -576,7 +587,7 @@ def ramCells (m : Mapped) (clk fresh : Nat) (forEquiv : Bool) : List String :=
         let cell := "        " ++ Yosys.jstr ("ram_" ++ rp.1 ++ "_" ++ toString blk) ++
           ": {\n          \"hide_name\": 0,\n          \"type\": \"SB_RAM40_4K\",\n" ++
           "          \"parameters\": {\"READ_MODE\": \"" ++ zeros32 ++ "\", \"WRITE_MODE\": \"" ++ zeros32 ++ "\"" ++
-          (if forEquiv then ", \"DEPTH\": \"" ++ binStr32 ram.depth ++ "\"" else "") ++ "},\n" ++
+          (if forEquiv then ", \"DEPTH\": \"" ++ binStr32 ram.depth ++ "\"" else "") ++ initParams ram blk ++ "},\n" ++
           "          \"attributes\": {},\n          \"port_directions\": {" ++
           ", ".intercalate (conns.map (fun c => Yosys.jstr c.1 ++ ": " ++ Yosys.jstr c.2.1)) ++ "},\n" ++
           "          \"connections\": {" ++ ", ".intercalate (conns.map (fun c => Yosys.jstr c.1 ++ ": " ++ Yosys.bitsJ c.2.2)) ++

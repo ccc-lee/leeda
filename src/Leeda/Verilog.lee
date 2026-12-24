@@ -152,8 +152,10 @@ def module (m : Module) : String :=
       let iv := "_mi_" ++ String.mk (mem.name.toList.map (fun c => if isIdChar c then c else '_'))
       (ports.1, acc.2 ++ ["  reg " ++ range mem.width ++ ident mem.name ++ " [0:" ++ toString (mem.depth - 1) ++ "];",
         "  integer " ++ iv ++ ";",
-        "  initial for (" ++ iv ++ " = 0; " ++ iv ++ " < " ++ toString mem.depth ++ "; " ++ iv ++ " = " ++ iv ++ " + 1) " ++
-          ident mem.name ++ "[" ++ iv ++ "] = " ++ constText mem.width 0 ++ ";"] ++
+        "  initial begin for (" ++ iv ++ " = 0; " ++ iv ++ " < " ++ toString mem.depth ++ "; " ++ iv ++ " = " ++ iv ++ " + 1) " ++
+          ident mem.name ++ "[" ++ iv ++ "] = " ++ constText mem.width 0 ++ ";" ++
+          String.join (((List.range mem.depth).filter (fun i => mem.word0 i != 0)).map (fun i =>
+            " " ++ ident mem.name ++ "[" ++ toString i ++ "] = " ++ constText mem.width (mem.word0 i) ++ ";")) ++ " end"] ++
         mem.reads.map (fun r => "  reg " ++ range mem.width ++ ident r.1 ++ " = " ++ constText mem.width 0 ++ ";") ++
         (if ports.2.isEmpty then [] else ["  always @(posedge clk) begin"] ++ ports.2 ++ ["  end"])))
     (o4, [])

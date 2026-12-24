@@ -1,0 +1,41 @@
+/-! A direct digital synthesizer: an 8-bit phase accumulator advanced by
+`step` each cycle reads a 256-word sine table, a ROM (a memory with initial
+contents and no write port). On iCE40 the table is one block RAM, its
+contents in the `INIT_*` parameters. -/
+import Leeda
+open Leeda
+
+/-- `128 + 127·sin(2πi/256)`, with Bhaskara's approximation
+`sin x° ≈ 4x(180 − x) / (40500 − x(180 − x))`, in integers. -/
+def sineAt (i : Nat) : Nat :=
+  let deg := i * 360 / 256
+  let h := deg % 180
+  let p := h * (180 - h)
+  let s := 4 * p * 127 / (40500 - p)
+  if deg < 180 then 128 + s else 128 - s
+
+def sineTable : List Nat := (List.range 256).map sineAt
+
+def sine : Module := Module.build "sine" do
+  let step ← input "step" 8
+  let table ← memInit "table" 256 8 sineTable
+  let phase ← reg "phase" 8 0
+  phase <== phase + step
+  let q ← table.readSync phase
+  output "wave" q
+
+def sineTest : Test := Test.build "sine" sine do
+  poke "step" 64
+  tick
+  expect "wave" (sineAt 0)          -- the phase was 0 before the edge
+  tick
+  expect "wave" (sineAt 64)         -- a quarter turn: the top
+  tick
+  expect "wave" (sineAt 128)
+  tick
+  expect "wave" (sineAt 192)        -- three quarters: the bottom
+  poke "step" 1
+  tick
+  expect "wave" (sineAt 0)
+  tick
+  expect "wave" (sineAt 1)

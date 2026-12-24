@@ -202,7 +202,9 @@ def synthWith (share : Bool) (m : Module) : Netlist :=
   let s2 := m.mems.foldl (fun (acc : HashMap String Bits × Netlist) mem =>
       let r := (List.range mem.depth).foldl (fun (a2 : HashMap String Bits × Netlist) i =>
           let key := memKey mem.name i
-          let rw := mapN (fun (b : Nat) nl => nl.push (.dff key b false 0)) (List.range mem.width) a2.2
+          -- a ROM (nothing writes it): its words are constants
+          if mem.writes.isEmpty then (a2.1.insert key (constBits mem.width (mem.word0 i)), a2.2) else
+          let rw := mapN (fun (b : Nat) nl => nl.push (.dff key b (bitOf (mem.word0 i) b) 0)) (List.range mem.width) a2.2
           (a2.1.insert key rw.1, { rw.2 with names := rw.2.names ++ [(key, rw.1)] })) acc
       let r2 := mem.reads.foldl (fun (a2 : HashMap String Bits × Netlist) rp =>
           let rw := mapN (fun (b : Nat) nl => nl.push (.dff rp.1 b false 0)) (List.range mem.width) a2.2
@@ -219,7 +221,7 @@ def synthWith (share : Bool) (m : Module) : Netlist :=
       let r := blast share env o.2 nl
       { r.2 with outputs := r.2.outputs ++ [(o.1, r.1)] }) s3.2
   -- memory words: each write port in turn, d = en ∧ addr = i ? data : word
-  let n4 := m.mems.foldl (fun (nl : Netlist) mem =>
+  let n4 := (m.mems.filter (fun mem => !mem.writes.isEmpty)).foldl (fun (nl : Netlist) mem =>
       let ports := mem.writes.foldl (fun (acc : List (Nat × Bits × Bits) × Netlist) w =>
           let re := blast share env w.1 acc.2
           let rad := blast share env w.2.1 re.2
@@ -233,7 +235,7 @@ def synthWith (share : Bool) (m : Module) : Netlist :=
             let we := hit.2.mkAnd p.1 hit.1
             zip2 (fun m x y => m.mkMux we.1 x y) p.2.2 acc.1 we.2) (qs, nl2)
         (List.zip (List.enum qs) r.1).foldl (fun (nl3 : Netlist) (p : (Nat × Nat) × Nat) =>
-            { nl3 with nodes := nl3.nodes.set! p.1.2 (.dff key p.1.1 false p.2) }) r.2) ports.2) n3
+            { nl3 with nodes := nl3.nodes.set! p.1.2 (.dff key p.1.1 (bitOf (mem.word0 i) p.1.1) p.2) }) r.2) ports.2) n3
   -- read ports: d = the word at the address
   let n4 := m.mems.foldl (fun (nl : Netlist) mem =>
       mem.reads.foldl (fun (nl2 : Netlist) rp =>

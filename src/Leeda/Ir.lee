@@ -149,7 +149,7 @@ structure Reg where
   next : Expr
   deriving BEq, Repr, Inhabited
 
-/-- A memory: `depth` words of `width` bits, starting at 0 and not reset (like
+/-- A memory: `depth` words of `width` bits, starting at `init` (else 0) and not reset (like
 a block RAM), and its write ports `(enable, address, data)`, applied in order
 at the clock edge (a later port wins). Reads are `Expr.memRead`. -/
 structure Memory where
@@ -161,11 +161,17 @@ structure Memory where
   the word at the address (as before that edge's writes), starting at 0 and
   not reset, like a block RAM's read register -/
   reads : List (String × Expr) := []
+  /-- initial contents: word `i` starts as `init[i]` (0 beyond the list) -/
+  init : List Nat := []
   deriving BEq, Repr, Inhabited
 
-/-- A memory's state before the first edge: its words and read ports, all 0. -/
+/-- Word `i`'s value before the first edge. -/
+def Memory.word0 (mem : Memory) (i : Nat) : Nat := trunc mem.width (mem.init.getD i 0)
+
+/-- A memory's state before the first edge: its words (`init`, else 0) and
+its read ports (0). -/
 def Memory.initial (mem : Memory) : List (String × Nat) :=
-  (List.range mem.depth).map (fun i => (memKey mem.name i, 0)) ++ mem.reads.map (fun r => (r.1, 0))
+  (List.range mem.depth).map (fun i => (memKey mem.name i, mem.word0 i)) ++ mem.reads.map (fun r => (r.1, 0))
 
 /-- A synchronous module with an implicit clock and a synchronous reset to
 the registers' initial values. `wires` are in definition order: a wire reads
