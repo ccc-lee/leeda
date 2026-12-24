@@ -52,7 +52,8 @@ structure SimState where
 
 def SimState.init (m : Module) : SimState :=
   { inputs := HashMap.ofList (m.inputs.map (fun p => (p.name, 0))),
-    regs := HashMap.ofList (m.regs.map (fun r => (r.name, trunc r.width r.init))),
+    regs := HashMap.ofList (m.regs.map (fun r => (r.name, trunc r.width r.init)) ++
+      m.mems.foldl (fun acc mem => acc ++ (List.range mem.depth).map (fun i => (memKey mem.name i, 0))) []),
     cycle := 0 }
 
 /-- Every named value in the current cycle: inputs, registers, wires, outputs. -/
@@ -64,7 +65,8 @@ def SimState.env (m : Module) (s : SimState) : Vals :=
 /-- The clock edge, given this cycle's values. -/
 def SimState.tick (m : Module) (s : SimState) (env : Vals) : SimState :=
   { s with
-    regs := HashMap.ofList (m.regs.map (fun r => (r.name, trunc r.width (r.next.eval (fun n => env.getD n 0))))),
+    regs := HashMap.ofList (m.regs.map (fun r => (r.name, trunc r.width (r.next.eval (fun n => env.getD n 0)))) ++
+      m.mems.foldl (fun acc mem => acc ++ mem.next (fun n => env.getD n 0)) []),
     cycle := s.cycle + 1 }
 
 def widthIn (m : Module) (name : String) : Option Nat :=

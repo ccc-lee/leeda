@@ -145,6 +145,7 @@ structure BState where
   outputs : List (String × Expr)
   fresh : Nat
   asserts : List (String × Expr) := []
+  mems : List Memory := []
 
 abbrev Build (α : Type) : Type := St BState α
 
@@ -192,33 +193,30 @@ def assignNext {n : Nat} (r : Sig n) (v : Sig n) : Build Unit :=
 
 infix:40 " <== " => assignNext
 
-/-- A register file: `depth` registers of `n` bits (`NAME_0`, `NAME_1`, …),
-reset to 0, one write port. -/
+/-- A memory of `n`-bit words (`Memory` in the IR): the words start at 0 and
+are not reset, like a block RAM. -/
 structure Mem (n : Nat) where
   name : String
-  regs : List (Sig n)
+  depth : Nat
 
 def mem (name : String) (depth n : Nat) : Build (Mem n) := do
-  let mut rs : List (Sig n) := []
-  for i in List.range depth do
-    let r ← reg (name ++ "_" ++ toString i) n 0
-    rs := rs ++ [r]
-  return { name := name, regs := rs }
+  St.modify (fun s => { s with mems := s.mems ++ [{ name := name, width := n, depth := depth }] })
+  return { name := name, depth := depth }
 
-/-- The word at `addr` (0 beyond the depth). -/
-def Mem.read {n k : Nat} (m : Mem n) (addr : Sig k) : Sig n :=
-  select ((List.enum m.regs).map (fun p => (addr === Sig.lit k p.1, p.2))) 0
+/-- The word at `addr`, in the same cycle (0 beyond the depth). -/
+def Mem.read {n k : Nat} (m : Mem n) (addr : Sig k) : Sig n := ⟨.memRead m.name n addr.e⟩
 
-/-- Writes `v` at `addr` on the clock edge when `en` is 1. -/
-def Mem.write {n k : Nat} (m : Mem n) (en : Sig 1) (addr : Sig k) (v : Sig n) : Build Unit := do
-  for p in List.enum m.regs do
-    p.2 <== mux (en &&& (addr === Sig.lit k p.1)) v p.2
+/-- Writes `v` at `addr` on the clock edge when `en` is 1 (a write port; with
+several, a later one wins). -/
+def Mem.write {n k : Nat} (m : Mem n) (en : Sig 1) (addr : Sig k) (v : Sig n) : Build Unit :=
+  St.modify (fun s => { s with mems := s.mems.map (fun mm =>
+    if mm.name == m.name then { mm with writes := mm.writes ++ [(en.e, addr.e, v.e)] } else mm) })
 
 /-- The module a builder describes. -/
 def Module.build (name : String) (b : Build Unit) : Module :=
   let s := (b.run { name := name, inputs := [], wires := [], regs := [], outputs := [],
     fresh := 0 }).2
   { name := name, inputs := s.inputs, wires := s.wires.reverse, regs := s.regs,
-    outputs := s.outputs, asserts := s.asserts }
+    outputs := s.outputs, asserts := s.asserts, mems := s.mems }
 
 end Leeda

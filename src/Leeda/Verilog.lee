@@ -26,7 +26,9 @@ def keywords : List String :=
 
 def ident (n : String) : String :=
   let s := String.mk (n.toList.map (fun c => if isIdChar c then c else '_'))
-  if s.isEmpty then "_" else if keywords.contains s then "\\" ++ s ++ " " else s
+  let plain := !n.isEmpty && n.toList.all isIdChar && !(n.toList.headD '0').isDigit && !keywords.contains n
+  -- anything else (a keyword, a memory word `buf[3]`) as an escaped identifier, which keeps the name
+  if plain then s else "\\" ++ String.mk (n.toList.map (fun c => if c == ' ' then '_' else c)) ++ " "
 
 structure Out where
   /-- declarations, latest first -/
@@ -44,6 +46,7 @@ def constText (w v : Nat) : String := toString (if w == 0 then 1 else w) ++ "'d"
 def emit : Expr → Out → String × Out
   | .const w v, o => emitWire w (constText w v) o
   | .ref n _, o => (ident n, o)
+  | .memRead n w addr, o => let r := emit addr o; emitWire w (ident n ++ "[" ++ r.1 ++ "]") r.2
   | .not a, o => let r := emit a o; emitWire a.width ("~" ++ r.1) r.2
   | .and a b, o =>
     let ra := emit a o
@@ -130,11 +133,27 @@ def module (m : Module) : String :=
     o3
   let formal := if m.asserts.isEmpty then [] else
     ["`ifdef FORMAL"] ++ (List.range m.asserts.length).map (fun i => "  always @* assert(prop_" ++ toString i ++ ");") ++ ["`endif"]
+  -- memories: an array each, zeroed at the start, not reset; the write ports in order
+  let o5 := m.mems.foldl (fun (acc : Out × List String) mem =>
+      let ports := mem.writes.foldl (fun (a2 : Out × List String) w =>
+          let e := emit w.1 a2.1
+          let ad := emit w.2.1 e.2
+          let d := emit w.2.2 ad.2
+          (d.2, a2.2 ++ ["    if (" ++ e.1 ++ ") " ++ ident mem.name ++ "[" ++ ad.1 ++ "] <= " ++ d.1 ++ ";"])) (acc.1, [])
+      let iv := "_mi_" ++ String.mk (mem.name.toList.map (fun c => if isIdChar c then c else '_'))
+      (ports.1, acc.2 ++ ["  reg " ++ range mem.width ++ ident mem.name ++ " [0:" ++ toString (mem.depth - 1) ++ "];",
+        "  integer " ++ iv ++ ";",
+        "  initial for (" ++ iv ++ " = 0; " ++ iv ++ " < " ++ toString mem.depth ++ "; " ++ iv ++ " = " ++ iv ++ " + 1) " ++
+          ident mem.name ++ "[" ++ iv ++ "] = " ++ constText mem.width 0 ++ ";"] ++
+        (if ports.2.isEmpty then [] else ["  always @(posedge clk) begin"] ++ ports.2 ++ ["  end"])))
+    (o4, [])
   let resets := m.regs.map (fun r => "      " ++ ident r.name ++ " <= " ++ constText r.width r.init ++ ";")
   let always := if m.regs.isEmpty then [] else
     ["  always @(posedge clk)", "    if (rst) begin"] ++ resets ++ ["    end else begin"] ++ o2.2 ++
       ["    end"]
-  let body := regDecls ++ o4.lines.reverse ++ always ++ formal
+  let memDecls := o5.2.filter (fun l => l.startsWith "  reg " || l.startsWith "  integer " || l.startsWith "  initial ")
+  let memAlways := o5.2.filter (fun l => !(l.startsWith "  reg " || l.startsWith "  integer " || l.startsWith "  initial "))
+  let body := regDecls ++ memDecls ++ o5.1.lines.reverse ++ always ++ memAlways ++ formal
   "module " ++ ident m.name ++ "(" ++ ", ".intercalate ports ++ ");\n" ++
     String.join (body.map (fun l => l ++ "\n")) ++ "endmodule\n"
 

@@ -168,6 +168,15 @@ def blast (share : Bool) (env : HashMap String Bits) : Expr → Netlist → Bits
   | .redOr a, n => let ra := blast share env a n; let r := reduce Netlist.mkOr 0 ra.1 ra.2; ([r.1], r.2)
   | .redAnd a, n => let ra := blast share env a n; let r := reduce Netlist.mkAnd 1 ra.1 ra.2; ([r.1], r.2)
   | .redXor a, n => let ra := blast share env a n; let r := reduce Netlist.mkXor 0 ra.1 ra.2; ([r.1], r.2)
+  | .memRead name w addr, n =>
+    -- a select over the words (`env` holds the memory's name with as many entries as words)
+    let ra := blast share env addr n
+    let depth := (env.getD name []).length
+    (List.range depth).reverse.foldl (fun (acc : Bits × Netlist) i =>
+      let k := constBits ra.1.length i
+      let hit := if i ≥ 2 ^ ra.1.length then (0, acc.2) else eqBits ra.1 k acc.2
+      let word := env.getD (memKey name i) (List.replicate w 0)
+      zip2 (fun m x y => m.mkMux hit.1 x y) word acc.1 hit.2) (List.replicate w 0, ra.2)
 
 /-- Input port `name`'s nodes. -/
 def addInput (p : Port) (n : Netlist) : Bits × Netlist :=
@@ -189,6 +198,13 @@ def synthWith (share : Bool) (m : Module) : Netlist :=
   let s2 := m.regs.foldl (fun (acc : HashMap String Bits × Netlist) reg =>
       let r := mapN (fun (i : Nat) nl => nl.push (.dff reg.name i (bitOf reg.init i) 0)) (List.range reg.width) acc.2
       (acc.1.insert reg.name r.1, { r.2 with names := r.2.names ++ [(reg.name, r.1)] })) (s1.1, n1)
+  -- memory words: flip-flops `name[i]` starting at 0, not reset (inputs set at the end)
+  let s2 := m.mems.foldl (fun (acc : HashMap String Bits × Netlist) mem =>
+      let r := (List.range mem.depth).foldl (fun (a2 : HashMap String Bits × Netlist) i =>
+          let key := memKey mem.name i
+          let rw := mapN (fun (b : Nat) nl => nl.push (.dff key b false 0)) (List.range mem.width) a2.2
+          (a2.1.insert key rw.1, { rw.2 with names := rw.2.names ++ [(key, rw.1)] })) acc
+      (r.1.insert mem.name (List.replicate mem.depth 0), r.2)) s2
   -- wires in order
   let s3 := m.wires.foldl (fun (acc : HashMap String Bits × Netlist) w =>
       let r := blast share acc.1 w.2 acc.2
@@ -199,6 +215,22 @@ def synthWith (share : Bool) (m : Module) : Netlist :=
   let n3 := m.outputs.foldl (fun (nl : Netlist) o =>
       let r := blast share env o.2 nl
       { r.2 with outputs := r.2.outputs ++ [(o.1, r.1)] }) s3.2
+  -- memory words: each write port in turn, d = en ∧ addr = i ? data : word
+  let n4 := m.mems.foldl (fun (nl : Netlist) mem =>
+      let ports := mem.writes.foldl (fun (acc : List (Nat × Bits × Bits) × Netlist) w =>
+          let re := blast share env w.1 acc.2
+          let rad := blast share env w.2.1 re.2
+          let rd := blast share env w.2.2 rad.2
+          (acc.1 ++ [(re.1.headD 0, rad.1, rd.1)], rd.2)) ([], nl)
+      (List.range mem.depth).foldl (fun (nl2 : Netlist) i =>
+        let key := memKey mem.name i
+        let qs := env.getD key []
+        let r := ports.1.foldl (fun (acc : Bits × Netlist) p =>
+            let hit := if i ≥ 2 ^ p.2.1.length then (0, acc.2) else eqBits p.2.1 (constBits p.2.1.length i) acc.2
+            let we := hit.2.mkAnd p.1 hit.1
+            zip2 (fun m x y => m.mkMux we.1 x y) p.2.2 acc.1 we.2) (qs, nl2)
+        (List.zip (List.enum qs) r.1).foldl (fun (nl3 : Netlist) (p : (Nat × Nat) × Nat) =>
+            { nl3 with nodes := nl3.nodes.set! p.1.2 (.dff key p.1.1 false p.2) }) r.2) ports.2) n3
   -- next values: d = rst ? init : next
   m.regs.foldl (fun (nl : Netlist) reg =>
       let r := blast share env reg.next nl
@@ -208,7 +240,7 @@ def synthWith (share : Bool) (m : Module) : Netlist :=
           let ini := if bitOf reg.init ib then 1 else 0
           let d := nl2.mkMux rst ini p.2
           { d.2 with nodes := d.2.nodes.set! q (.dff reg.name ib (bitOf reg.init ib) d.1) })
-        r.2) n3
+        r.2) n4
 
 /-- The netlists worth mapping: without and (when it changes anything) with
 add / sub sharing. Sharing saves an adder but can cost more than that, when

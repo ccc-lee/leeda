@@ -1,0 +1,39 @@
+-- Memories: words start at 0, two write ports in one cycle (the later wins), reads beyond the depth give 0.
+import Leeda
+open Leeda
+
+def twoPorts : Module := Module.build "twoports" do
+  let a ← input "a" 2
+  let b ← input "b" 2
+  let ra ← input "ra" 2
+  let m ← mem "m" 3 8
+  m.write 1 a 10
+  m.write 1 b 20
+  output "q" (m.read ra)
+
+def twoPortsTest : Test := Test.build "twoports" twoPorts do
+  poke "a" 1
+  poke "b" 1
+  poke "ra" 1
+  expect "q" 0
+  tick
+  expect "q" 20           -- both wrote word 1: the second port wins
+  poke "b" 2
+  tick
+  expect "q" 10
+  poke "ra" 2
+  expect "q" 20
+  poke "a" 3
+  poke "ra" 3
+  tick
+  expect "q" 0            -- word 3 is beyond the depth
+
+#eval (twoPortsTest.run).errors
+-- expect: []
+
+#eval (Synth.synth twoPorts).names.map (fun p => p.1)
+-- expect: ["m[0]", "m[1]", "m[2]"]
+
+-- the IR step agrees: word 1 after one edge
+#eval ((twoPorts.step [("a", 1), ("b", 1), ("ra", 1)] twoPorts.initState).2.find? (fun p => p.1 == "m[1]"))
+-- expect: some ("m[1]", 20)

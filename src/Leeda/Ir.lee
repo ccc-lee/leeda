@@ -38,7 +38,12 @@ inductive Expr where
   | redOr (a : Expr)
   | redAnd (a : Expr)
   | redXor (a : Expr)
+  /-- word `addr` of memory `name` (words of width `w`; 0 beyond the depth) -/
+  | memRead (name : String) (w : Nat) (addr : Expr)
   deriving BEq, Repr, Inhabited
+
+/-- The name memory word `i` goes by in environments and netlists: `name[i]`. -/
+def memKey (name : String) (i : Nat) : String := name ++ "[" ++ toString i ++ "]"
 
 def Expr.width : Expr → Nat
   | .const w _ => w
@@ -61,6 +66,7 @@ def Expr.width : Expr → Nat
   | .redOr _ => 1
   | .redAnd _ => 1
   | .redXor _ => 1
+  | .memRead _ w _ => w
 
 /-- `x mod 2 ^ w` -/
 def trunc (w x : Nat) : Nat := x % 2 ^ w
@@ -103,6 +109,7 @@ def Expr.eval (look : String → Nat) : Expr → Nat
   | .redOr a => b2n (a.eval look != 0)
   | .redAnd a => b2n (a.eval look == 2 ^ a.width - 1)
   | .redXor a => b2n (parity a.width (a.eval look))
+  | .memRead n w addr => trunc w (look (memKey n (addr.eval look)))
 
 /-- The names an expression reads. -/
 def Expr.refs : Expr → List String
@@ -126,6 +133,7 @@ def Expr.refs : Expr → List String
   | .redOr a => a.refs
   | .redAnd a => a.refs
   | .redXor a => a.refs
+  | .memRead n _ addr => n :: addr.refs
 
 /-- A port or a named wire. -/
 structure Port where
@@ -141,6 +149,16 @@ structure Reg where
   next : Expr
   deriving BEq, Repr, Inhabited
 
+/-- A memory: `depth` words of `width` bits, starting at 0 and not reset (like
+a block RAM), and its write ports `(enable, address, data)`, applied in order
+at the clock edge (a later port wins). Reads are `Expr.memRead`. -/
+structure Memory where
+  name : String
+  width : Nat
+  depth : Nat
+  writes : List (Expr × Expr × Expr) := []
+  deriving BEq, Repr, Inhabited
+
 /-- A synchronous module with an implicit clock and a synchronous reset to
 the registers' initial values. `wires` are in definition order: a wire reads
 only inputs, registers and earlier wires. -/
@@ -150,6 +168,8 @@ structure Module where
   wires : List (String × Expr)
   regs : List Reg
   outputs : List (String × Expr)
+  /-- memories: words not reset, written at the clock edge -/
+  mems : List Memory := []
   /-- properties: 1-bit expressions that must be 1 in every reachable state,
   for every input (`always` in the DSL; checked by simulation, proved by
   `leeda formal`) -/
@@ -170,14 +190,23 @@ def Module.evalWires (wires : List (String × Expr)) (env : Env) : Env :=
 
 /-- The register values after reset. -/
 def Module.initState (m : Module) : Env :=
-  m.regs.map (fun r => (r.name, trunc r.width r.init))
+  m.regs.map (fun r => (r.name, trunc r.width r.init)) ++
+    m.mems.foldl (fun acc mem => acc ++ (List.range mem.depth).map (fun i => (memKey mem.name i, 0))) []
+
+/-- A memory's words after the clock edge: each enabled write port in turn. -/
+def Memory.next (mem : Memory) (look : String → Nat) : List (String × Nat) :=
+  (List.range mem.depth).map (fun i =>
+    (memKey mem.name i, mem.writes.foldl (fun (v : Nat) w =>
+      if w.1.eval look != 0 && w.2.1.eval look == i then trunc mem.width (w.2.2.eval look) else v)
+      (look (memKey mem.name i))))
 
 /-- One clock cycle: inputs and register values in, outputs and the next
 register values out. The semantics every tool must agree with. -/
 def Module.step (m : Module) (inputs state : Env) : Env × Env :=
   let env := Module.evalWires m.wires (inputs ++ state)
   let outs := m.outputs.map (fun o => (o.1, o.2.eval env.get))
-  let next := m.regs.map (fun r => (r.name, trunc r.width (r.next.eval env.get)))
+  let next := m.regs.map (fun r => (r.name, trunc r.width (r.next.eval env.get))) ++
+    m.mems.foldl (fun acc mem => acc ++ mem.next env.get) []
   (outs, next)
 
 -- ---- checks ----
@@ -212,6 +241,10 @@ def Expr.check (known : List Port) : Expr → List String
   | .slice a lo w => (if lo + w ≤ a.width then [] else ["slice beyond the width"]) ++ a.check known
   | .shl a _ => a.check known
   | .shr a _ => a.check known
+  | .memRead n w addr =>
+    (match widthOf known n with
+     | some w' => if w == w' then [] else ["memory `" ++ n ++ "` has words of width " ++ toString w' ++ ", read as " ++ toString w]
+     | none => ["memory `" ++ n ++ "` is not defined"]) ++ addr.check known
   | .redOr a => a.check known
   | .redAnd a => a.check known
   | .redXor a => a.check known
@@ -219,7 +252,8 @@ def Expr.check (known : List Port) : Expr → List String
 /-- Every problem of a module: widths, names used before they are defined,
 duplicate names. Empty means well formed. -/
 def Module.problems (m : Module) : List String :=
-  let base := m.inputs ++ m.regs.map (fun r => ({ name := r.name, width := r.width } : Port))
+  let base := m.inputs ++ m.regs.map (fun r => ({ name := r.name, width := r.width } : Port)) ++
+    m.mems.map (fun mem => ({ name := mem.name, width := mem.width } : Port))
   let r := m.wires.foldl (fun (acc : List Port × List String) w =>
       (acc.1 ++ [{ name := w.1, width := w.2.width }], acc.2 ++ Expr.check acc.1 w.2))
     (base, [])
@@ -234,6 +268,12 @@ def Module.problems (m : Module) : List String :=
   let propErrs := m.asserts.foldl (fun (acc : List String) (a : String × Expr) => acc ++
     (if a.2.width == 1 then [] else ["property `" ++ a.1 ++ "` has width " ++ toString a.2.width ++ ", not 1"]) ++
     Expr.check known a.2) ([] : List String)
-  r.2 ++ regErrs ++ outErrs ++ propErrs ++ (dups.eraseDups.map (fun n => "`" ++ n ++ "` is defined twice"))
+  let memErrs := m.mems.foldl (fun (acc : List String) (mem : Memory) => acc ++
+    mem.writes.foldl (fun (a2 : List String) (w : Expr × Expr × Expr) => a2 ++
+      (if w.1.width == 1 then [] else ["memory `" ++ mem.name ++ "`: write enable of width " ++ toString w.1.width]) ++
+      (if w.2.2.width == mem.width then [] else ["memory `" ++ mem.name ++ "` of width " ++ toString mem.width ++
+        " gets a word of width " ++ toString w.2.2.width]) ++
+      Expr.check known w.1 ++ Expr.check known w.2.1 ++ Expr.check known w.2.2) []) ([] : List String)
+  r.2 ++ regErrs ++ outErrs ++ propErrs ++ memErrs ++ (dups.eraseDups.map (fun n => "`" ++ n ++ "` is defined twice"))
 
 end Leeda

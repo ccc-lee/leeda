@@ -90,7 +90,8 @@ leeda/
 | v0.11 | 致能取自 `select` 鏈：`mux(s₁, v₁, mux(s₂, v₂, … q))` 在所有 `sᵢ` 為 0 時保持，改成致能 `s₁ ∨ s₂ ∨ …`、資料去掉最後一層保持；gcd 的 x、y 因此用上 `SB_DFFESR`，HX8K 上 123 → 94 LC（yosys 96）、91 MHz。LC 數與 yosys `synth_ice40` 相比（leeda/yosys）：counter 16/15、fifo 78/80、gcd 94/96、mac 181/193、alu 90/81（純組合的 alu 進位鏈多用了幾個 LC）| ✅ |
 | v0.11a | 初值：Verilog 與網表 JSON 帶上暫存器初值（`reg q = …`、`init` 屬性）；iCE40 正反器上電為 0，所以初值為 1 的位元反相儲存（反相推進 mux／and／or，保留致能與重置結構）；`equiv` 的 `equiv_induct` 只證歸納步、假設暫存器起點相同，有非零初值時 `auto` 直接用會檢查起點的 `sat -tempinduct`。新範例 `lfsr`（種子 0xACE1）；test.sh 確認初值錯的網表會被駁回 | ✅ |
 | v0.15 | iCEBreaker 範例：`examples/uart.lee`（8N1 發送器 `txLogic` 為可重用的 `Build`；`hello` 約每 0.7 秒從 USB 序列埠送出 "Hi from Lee!"，綠燈閃、送出時紅燈亮）與 `examples/icebreaker.pcf`。四個性質（剩餘位元數 ≤ 10、位元計時器 < 位元時間、停止位元與閒置電位就位、字元索引在訊息內）由 `leeda formal` 在歸納長度 1 證明。`fpga --no-reset`：把 `rst` 綁成 0（`Netlist.tie`），正反器從初值開機。UP5K：94 LC、43 MHz（yosys synth_ice40：86 LC、59 MHz），12 MHz 時序通過。`equiv` 改進：有初值時改用 equiv_induct 證明歸納步驟，再以 `sat -seq 1` 證明配對的暫存器初值相同（equiv_induct 不檢查初態）；反相儲存的暫存器（iCE40 初值 1）在等價檢查用的網表中經反相器（`keep`）具名，才能配對。hello 的等價證明從逾時變成數秒。遞增器（計數器的 `q + 1`）也上 SB_CARRY：半加器進位 `co = a·ci`（`I1 = 0`），只取成鏈者、排除全加器內部的 and；修正 `packOrder` 在進位常數輸入時丟掉 LUT 輸入的錯誤（等價檢查抓到的：`idx === 13` 被算成常數 0，模擬測試沒走到）。HX8K：mac 181 → 177 LC、counter 16 → 15；hello 93 LC | ✅ |
-| v0.16 | 區塊 RAM（`SB_RAM40_4K`）：DSL 的 `mem` 對映到 BRAM；IO（`SB_IO`）、時脈 | ⬜ |
+| v0.16 | IR 記憶體：`Module.mems`（`Memory`：寬度、深度、依序套用的寫入埠，後者優先；字從 0 開始、不受重置影響，像區塊 RAM）與 `Expr.memRead`。DSL 的 `mem`／`read`／`write` 不再展開成暫存器檔；模擬、IR 的 `Module.step`（字以 `name[i]` 存在環境裡）、Verilog（陣列、`initial` 清零、寫入埠的 `always`）、合成（字變成正反器 `name[i]`，讀取是位址解碼的選擇）都支援；yosys 讀 RTL 時先 `memory` 對映，字的名字與閘網表一致，等價與形式驗證照常。Verilog 的保留字與 `buf[3]` 這類名字改用跳脫識別字 | ✅ |
+| v0.16a | 區塊 RAM（`SB_RAM40_4K`）：同步讀取（讀位址或讀出資料進暫存器）的記憶體對映到 BRAM；gatesim 與 yosys 等價的 BRAM 模型 | ⬜ |
 
 ### M3a RISC-V CPU（從 Lee roadmap1.x 的 v1.8 移交）
 

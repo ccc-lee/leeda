@@ -264,7 +264,7 @@ def ice40Cells : String :=
 models when `cells.v` is in `dir`). -/
 def loadBoth (top dir : String) (gate : String) : String :=
   let t := Verilog.ident top
-  "read_verilog " ++ Path.join dir "gold.v" ++ "\nprep -top " ++ t ++ "\nrename " ++ t ++ " gold\ndesign -stash gold\n" ++
+  "read_verilog " ++ Path.join dir "gold.v" ++ "\nprep -top " ++ t ++ "\nmemory\nopt_clean\nrename " ++ t ++ " gold\ndesign -stash gold\n" ++
   gate ++ "rename " ++ t ++ " gate\ndesign -stash gate\n" ++
   "design -copy-from gold -as gold gold\ndesign -copy-from gate -as gate gate\n"
 
@@ -479,7 +479,7 @@ def cmdFormal (mods : List (String × Module)) (args : List String) : IO Nat := 
     let t := Verilog.ident m.name
     let shows := String.join ((List.range m.asserts.length).map (fun i => " -show prop_" ++ toString i))
     let script := "read_verilog -formal " ++ Path.join dir "design.v" ++ "\nprep -top " ++ t ++
-      "\nchformal -lower\nsat -tempinduct -prove-asserts -set-init-zero -maxsteps " ++ depth ++ " -show-inputs -show-regs" ++ shows ++ "\n"
+      "\nmemory\nchformal -lower\nsat -tempinduct -prove-asserts -set-init-zero -maxsteps " ++ depth ++ " -show-inputs -show-regs" ++ shows ++ "\n"
     IO.writeFile (Path.join dir "formal.ys") script
     let n := toString m.asserts.length ++ (if m.asserts.length == 1 then " property" else " properties")
     match ← IO.Process.output { cmd := "yosys", args := ["-s", Path.join dir "formal.ys"],
