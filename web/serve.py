@@ -45,6 +45,7 @@ OUTPUTS = {
     "fpga": (["-o", "ice40.json", "--asc", "design.asc", "--bin", "design.bin"],
              ["top", "device", "package", "area"]),
     "asic": (["-o", "sky130.v", "--sta"], ["top"]),
+    "formal": ([], ["top"]),
 }
 FILES = ["wave.vcd", "design.v", "netlist.json", "netlist.v", "ice40.json", "design.asc", "design.bin", "sky130.v"]
 

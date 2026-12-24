@@ -200,7 +200,7 @@ function fitWave() { if (vcd) scale = Math.max(0.01, ($("wave").clientWidth - 16
 
 // ---- running ----
 
-const LABELS = { check: "檢查", sim: "模擬", verilog: "Verilog", synth: "合成", gatesim: "閘級模擬", equiv: "等價證明", fpga: "FPGA 流程", asic: "ASIC 對映" };
+const LABELS = { check: "檢查", sim: "模擬", verilog: "Verilog", synth: "合成", gatesim: "閘級模擬", equiv: "等價證明", fpga: "FPGA 流程", asic: "ASIC 對映", formal: "形式驗證" };
 
 function opts(cmd) {
   const [device, pkg] = $("device").value.split("/");
@@ -279,7 +279,7 @@ function show(cmd, res) {
   if (tab === "wave") { fitWave(); redrawWave(); }
 }
 
-for (const cmd of ["check", "sim", "verilog", "synth", "gatesim", "equiv", "fpga", "asic"])
+for (const cmd of ["check", "sim", "verilog", "synth", "gatesim", "equiv", "fpga", "asic", "formal"])
   $("cmd" + cmd[0].toUpperCase() + cmd.slice(1)).addEventListener("click", () => runCmd(cmd));
 
 // ---- start ----
