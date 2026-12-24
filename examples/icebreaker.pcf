@@ -1,0 +1,5 @@
+# iCEBreaker (iCE40UP5K-SG48): the pins the examples use
+set_io -nowarn clk 35
+set_io -nowarn tx 9
+set_io -nowarn led_r 11
+set_io -nowarn led_g 37

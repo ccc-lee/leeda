@@ -89,8 +89,20 @@ leeda/
 | v0.9 | `SB_CARRY` 進位鏈：在網表裡辨認 `Gates.addc` 的全加器進位（`a·b + ci·(a⊕b)`），鏈首的常數進位也接上；每個進位的和位元強制成自己的 LUT（輸入 `I1=a, I2=b, I3=CI`，nextpnr 才會把它和進位裝進同一個邏輯單元），反相器被和位元吸收時改切在反相器輸出上；只用到進位輸出的比較器不值得（每位元多一個反相器和一個單元），兩趟對映後丟掉沒配對的進位；`--no-carry`。HX8K 結果（LC / MHz，leeda 對 yosys `synth_ice40`）：mac 181/173 對 193/139、fifo 79/211 對 80/227、counter 16/287 對 15/365、gcd 123/109 對 96/120（無進位時 118/56）| ✅ |
 | v0.11 | 致能取自 `select` 鏈：`mux(s₁, v₁, mux(s₂, v₂, … q))` 在所有 `sᵢ` 為 0 時保持，改成致能 `s₁ ∨ s₂ ∨ …`、資料去掉最後一層保持；gcd 的 x、y 因此用上 `SB_DFFESR`，HX8K 上 123 → 94 LC（yosys 96）、91 MHz。LC 數與 yosys `synth_ice40` 相比（leeda/yosys）：counter 16/15、fifo 78/80、gcd 94/96、mac 181/193、alu 90/81（純組合的 alu 進位鏈多用了幾個 LC）| ✅ |
 | v0.11a | 初值：Verilog 與網表 JSON 帶上暫存器初值（`reg q = …`、`init` 屬性）；iCE40 正反器上電為 0，所以初值為 1 的位元反相儲存（反相推進 mux／and／or，保留致能與重置結構）；`equiv` 的 `equiv_induct` 只證歸納步、假設暫存器起點相同，有非零初值時 `auto` 直接用會檢查起點的 `sat -tempinduct`。新範例 `lfsr`（種子 0xACE1）；test.sh 確認初值錯的網表會被駁回 | ✅ |
-| v0.15 | 區塊 RAM（`SB_RAM40_4K`）：DSL 的 `mem` 對映到 BRAM；IO（`SB_IO`）、時脈 | ⬜ |
-| v0.16 | iCEBreaker 範例（blinky、UART），時序報告；自己的佈局繞線（仿 rueda 的退火 + PathFinder）是長期項目 | ⬜ |
+| v0.15 | iCEBreaker 範例：`examples/uart.lee`（8N1 發送器 `txLogic` 為可重用的 `Build`；`hello` 約每 0.7 秒從 USB 序列埠送出 "Hi from Lee!"，綠燈閃、送出時紅燈亮）與 `examples/icebreaker.pcf`。四個性質（剩餘位元數 ≤ 10、位元計時器 < 位元時間、停止位元與閒置電位就位、字元索引在訊息內）由 `leeda formal` 在歸納長度 1 證明。`fpga --no-reset`：把 `rst` 綁成 0（`Netlist.tie`），正反器從初值開機。UP5K：94 LC、43 MHz（yosys synth_ice40：86 LC、59 MHz），12 MHz 時序通過。`equiv` 改進：有初值時改用 equiv_induct 證明歸納步驟，再以 `sat -seq 1` 證明配對的暫存器初值相同（equiv_induct 不檢查初態）；反相儲存的暫存器（iCE40 初值 1）在等價檢查用的網表中經反相器（`keep`）具名，才能配對。hello 的等價證明從逾時變成數秒。遞增器（計數器的 `q + 1`）也上 SB_CARRY：半加器進位 `co = a·ci`（`I1 = 0`），只取成鏈者、排除全加器內部的 and；修正 `packOrder` 在進位常數輸入時丟掉 LUT 輸入的錯誤（等價檢查抓到的：`idx === 13` 被算成常數 0，模擬測試沒走到）。HX8K：mac 181 → 177 LC、counter 16 → 15；hello 93 LC | ✅ |
+| v0.16 | 區塊 RAM（`SB_RAM40_4K`）：DSL 的 `mem` 對映到 BRAM；IO（`SB_IO`）、時脈 | ⬜ |
+
+### M3a RISC-V CPU（從 Lee roadmap1.x 的 v1.8 移交）
+
+分工：ISA 模型 `Models.RiscV`、RISC-V 編譯目標（`lee build --target riscv64`、`RvRun.lee`）、作業系統與端到端定理留在 Lee；硬體 CPU 與其證明在 leeda，以 Lee 撰寫並 `import` Lee 的 `Models.RiscV`（Lee 會整理成可供外部 import 的穩定 API）。`lib/Std/Cpu.lee`、`CpuSpec.lee`、`Hdl.lee` 可參考。需要 Lee 改的（證明工具、效能、API）寫進 `doc/lee-requests.md`。原則：一項功能只在一邊做。
+
+| 版本 | 內容 | 狀態 |
+|---|---|---|
+| v0.30 | RV32I 單週期／多週期 CPU（leeda DSL），在 RTL 模擬上與 `Models.RiscV` 逐指令比對（共同模擬）；需要 DSL 的記憶體（暫存器檔、指令／資料 RAM）| ⬜ |
+| v0.31 | 定理 ③：CPU 在指令退出時符合 ISA 模型（Burch–Dill flushing），Lee 證明；驗收：`lee-check --show` 列出的公理只有明列的假設 | ⬜ |
+| v0.32 | 上 FPGA（iCEBreaker／HX8K）：區塊 RAM、UART，通過 riscv-tests 與 riscv-arch-test | ⬜ |
+| v0.33 | 周邊（UART、CLINT、PLIC）符合 Lee 的 `models/platform` | ⬜ |
+| v0.34 | RV64IMA + Zicsr + S 模式 + Sv39 的管線化 CPU，同樣的退出時符合定理 | ⬜ |
 
 ### M4 ASIC 流程（sky130）
 
@@ -118,7 +130,7 @@ sim / synth / equiv / gatesim、波形檢視（VCD）、網表統計與電路圖
 - `leeda init`：新專案範本；更完整的 `leeda check`（未驅動的訊號、組合迴路、未使用的輸入）。
 - 階層：模組實例化（目前每個設計是一個平坦模組；產生器函式可以組合，但沒有 Verilog 階層）。
 - 高階合成：Lee 函式／狀態機 → FSM + 資料路徑（仿 Fluxa）。
-- 處理器：用 Lee HDL 重寫 `Std.Cpu` 的 RV32 核心，與 `Models.RiscV` 證明等價，跑在 iCE40 上。
+- 處理器：見 M3a。
 - ECP5（nextpnr-ecp5，未安裝）、虛擬開發板。
 
 ## 對 Lee 的需求

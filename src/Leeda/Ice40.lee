@@ -281,14 +281,15 @@ def thruNot (n : Netlist) (x : Nat) : Nat :=
 carry is re-cut on the inverter's output, so the two share their nets. -/
 def packOrder (n : Netlist) (cs : List Carry) (l : Lut) : Lut :=
   let matches := fun (c : Carry) =>
-    [c.a, c.b, c.ci].all (fun x => l.ins.contains x || l.ins.contains (thruNot n x))
+    [c.a, c.b, c.ci].all (fun x => x < 2 || l.ins.contains x || l.ins.contains (thruNot n x))
   match cs.find? (fun c => matches c && c.a != c.b) with
   | none => l
   | some c =>
     let core := [c.a, c.b, c.ci].filter (fun x => x >= 2)
     let used := [c.a, c.b, c.ci, thruNot n c.a, thruNot n c.b, thruNot n c.ci]
     let other := l.ins.filter (fun x => !used.contains x)
-    if other.length + core.length > 4 || !isCut n (other ++ core) l.out then l else
+    -- the carry takes LUT inputs I1, I2 (its I0, I1) and I3 (CI), constants too: one other input at most
+    if other.length > 1 || other.length + core.length > 4 || !isCut n (other ++ core) l.out then l else
     let pad := fun (x : Nat) => if x < 2 then 0 else x
     let ins := [other.headD 0, pad c.a, pad c.b, pad c.ci]
     { l with ins := ins, init := lutInit n l.out ins }
@@ -309,12 +310,36 @@ def xorKey (a b : Nat) : String := "x " ++ toString (Nat.min a b) ++ " " ++ toSt
 
 /-- The sum bit next to a carry: `a ⊕ b ⊕ ci` (`a ⊕ b` when ci = 0, its not when ci = 1). -/
 def sumOf (n : Netlist) (gi : HashMap String Nat) (c : Carry) : Option Nat :=
-  match gi.get? (xorKey c.a c.b) with
+  -- a half adder's carry (b = 0): the sum is a ⊕ ci
+  let ab := if c.b == 0 && c.ci >= 2 then some c.a else gi.get? (xorKey c.a c.b)
+  match ab with
   | none => none
   | some x =>
     if c.ci == 0 then some x
     else if c.ci == 1 then gi.get? ("n " ++ toString x)
     else gi.get? (xorKey x c.ci)
+
+/-- The carries of incrementer chains (`q + 1`, counters): `co = a · ci` next to
+the sum `a ⊕ ci`, an `SB_CARRY` with `I1 = 0`. Only chained ones count: a
+carry-in that is itself a carry, or (the chain's first) one that feeds the next. -/
+def halfCarries (n : Netlist) (gi : HashMap String Nat) (full : HashMap Nat Carry) : HashMap Nat Carry :=
+  -- the and gates inside a full adder's carry (a·b, ci·(a ⊕ b)) are not half adders
+  let inner : HashMap Nat Bool := full.fold (fun (h : HashMap Nat Bool) co _ =>
+    match n.node co with
+    | .or u v => (h.insert u true).insert v true
+    | _ => h) HashMap.empty
+  let cand : HashMap Nat (Nat × Nat) := (List.range n.nodes.size).foldl (fun (h : HashMap Nat (Nat × Nat)) i =>
+    match n.node i with
+    | .and p q => if p >= 2 && q >= 2 && !inner.contains i && gi.contains (xorKey p q) then h.insert i (p, q) else h
+    | _ => h) HashMap.empty
+  let isC := fun (x : Nat) => cand.contains x || full.contains x
+  let feeds : HashMap Nat Bool := cand.fold (fun (h : HashMap Nat Bool) _ pq => (h.insert pq.1 true).insert pq.2 true) HashMap.empty
+  cand.fold (fun (h : HashMap Nat Carry) i pq =>
+    let (p, q) := pq
+    if isC q then h.insert i { co := i, a := p, b := 0, ci := q }
+    else if isC p then h.insert i { co := i, a := q, b := 0, ci := p }
+    else if feeds.contains i then h.insert i { co := i, a := p, b := q, ci := 0 }
+    else h) HashMap.empty
 
 /-- One mapping pass with the given carries: LUTs (inputs ordered for
 packing), the carries used, and the cuts. -/
@@ -365,6 +390,8 @@ def mapWith (byDepth : Bool) (nIn : Netlist) (carry : Bool) : Mapped :=
     | .and x y => h.insert c.ci { co := c.ci, a := x, b := y, ci := 0 }
     | .or x y => h.insert c.ci { co := c.ci, a := x, b := y, ci := 1 }
     | _ => h) found
+  let found := if !carry then found else
+    (halfCarries n (gateIndex n) found).fold (fun (h : HashMap Nat Carry) i c => if h.contains i then h else h.insert i c) found
   let fo := fanouts n roots
   let p1 := mapPass n roots fo byDepth found
   -- a carry no LUT packs with (a comparator's: only the carry out is used)
@@ -484,23 +511,42 @@ def carryJ (c : Carry) : String :=
   ", \"CI\": " ++ Yosys.bitsJ [c.ci] ++ ", \"CO\": " ++ Yosys.bitsJ [c.co] ++ "}\n        }"
 
 /-- The mapped design as yosys JSON with iCE40 cells. -/
-def Mapped.json (m : Mapped) : String :=
+/-- The registers the JSON names (yosys pairs them with the RTL's in
+`equiv_make`): those whose bits are flip-flops, or with `inverted` also
+flip-flops stored inverted (`zeroInits`), which then get an inverter LUT. -/
+def Mapped.regNets (m : Mapped) (inverted : Bool) : List (String × List Nat) × List Lut :=
+  let n := m.net
+  let ffIds := m.ffs.map (fun f => f.q)
+  let lutOuts := m.luts.map (fun l => l.out)
+  let portNames := ["clk"] ++ n.inputs.map (fun p => p.1) ++ n.outputs.map (fun p => p.1)
+  let invOf : Nat → Option Nat := fun b => match n.node b with
+    | .not d => if inverted && ffIds.contains d then some d else none
+    | _ => none
+  let regs := n.names.filter (fun p => !portNames.contains p.1 && !p.2.isEmpty &&
+    p.2.all (fun b => ffIds.contains b || (invOf b).isSome))
+  let invs := (regs.foldl (fun (acc : List Nat) p => acc ++ p.2.filter (fun b => (invOf b).isSome && !lutOuts.contains b)) []).eraseDups
+  (regs, invs.map (fun b => { out := b, ins := [(invOf b).getD 0], init := 0x5555 }))
+
+/-- The yosys JSON of the mapping; `forEquiv` also names the registers stored
+inverted, through inverter LUTs (for `leeda equiv` only: they would cost logic cells). -/
+def Mapped.jsonWith (m : Mapped) (forEquiv : Bool) : String :=
   let n := m.net
   let clk := n.nodes.size
   let ports := [Yosys.portJ "clk" "input" [clk]] ++ n.inputs.map (fun p => Yosys.portJ p.1 "input" p.2) ++
     n.outputs.map (fun p => Yosys.portJ p.1 "output" p.2)
-  let cells := m.luts.map lutJ ++ m.carries.map carryJ ++ m.ffs.map (dffJ clk)
-  -- registers keep their names (yosys pairs them with the RTL's in `equiv_make`)
-  let ffIds := m.ffs.map (fun f => f.q)
-  let portNames := ["clk"] ++ n.inputs.map (fun p => p.1) ++ n.outputs.map (fun p => p.1)
-  let regNets := n.names.filter (fun p => !portNames.contains p.1 && !p.2.isEmpty &&
-    p.2.all (fun b => ffIds.contains b))
+  let rn := m.regNets forEquiv
+  let regNets := rn.1
+  -- the inverters drive nothing but the names: `keep`, or yosys's opt_clean drops them
+  let keep := fun (j : String) => j.replace "\"attributes\": {}" "\"attributes\": {\"keep\": \"00000000000000000000000000000001\"}"
+  let cells := m.luts.map lutJ ++ rn.2.map (fun l => keep (lutJ l)) ++ m.carries.map carryJ ++ m.ffs.map (dffJ clk)
   let nets := [Yosys.netJ "clk" [clk]] ++ n.inputs.map (fun p => Yosys.netJ p.1 p.2) ++
-    n.outputs.map (fun p => Yosys.netJ p.1 p.2) ++ regNets.map (fun p => Yosys.netJ p.1 p.2)
+    n.outputs.map (fun p => Yosys.netJ p.1 p.2) ++ regNets.map (fun p => if forEquiv then keep (Yosys.netJ p.1 p.2) else Yosys.netJ p.1 p.2)
   "{\n  \"creator\": \"leeda\",\n  \"modules\": {\n    " ++ Yosys.jstr n.name ++ ": {\n" ++
   "      \"attributes\": {\"top\": \"00000000000000000000000000000001\"},\n" ++
   "      \"ports\": {\n" ++ ",\n".intercalate ports ++ "\n      },\n" ++
   "      \"cells\": {\n" ++ ",\n".intercalate cells ++ "\n      },\n" ++
   "      \"netnames\": {\n" ++ ",\n".intercalate nets ++ "\n      }\n    }\n  }\n}\n"
+
+def Mapped.json (m : Mapped) : String := m.jsonWith false
 
 end Leeda.Ice40

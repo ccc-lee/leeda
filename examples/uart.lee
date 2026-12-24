@@ -1,0 +1,92 @@
+/-! iCEBreaker demo: "Hi from Lee!" over the board's USB serial port, about
+every 0.7 s (115200 baud 8N1 from the 12 MHz clock: 104 clocks a bit), the
+green LED blinking and the red one lit while a message goes out.
+
+    bin/leeda fpga --no-reset --pcf examples/icebreaker.pcf --bin hello.bin examples/uart.lee
+    iceprog hello.bin      # then e.g. `screen /dev/tty.usbserial-*1 115200`
+
+`uartTx` is the transmitter alone; the tests run both with short timings. -/
+import Leeda
+open Leeda
+
+/-- An 8N1 transmitter, `div` clocks a bit: `send` starts a frame with
+`data` when idle. Returns the line (idles high) and `busy`. -/
+def txLogic (div : Nat) (send : Sig 1) (data : Sig 8) : Build (Sig 1 × Sig 1) := do
+  let tick ← reg "tick" 8 0
+  let bits ← reg "bits" 4 0               -- frame bits left: start, 8 data, stop
+  let shift ← reg "shift" 10 1023          -- the frame, first bit lowest; 1 is the idle level
+  let idle ← wire "idle" (bits === 0)
+  let start ← wire "start" (idle &&& send)
+  let next ← wire "next" (~~~idle &&& (tick === Sig.lit 8 (div - 1)))
+  tick <== mux (start ||| next ||| idle) 0 (tick + 1)
+  bits <== select [(start, Sig.lit 4 10), (next, bits - 1)] bits
+  shift <== select [(start, (Sig.lit 1 1 ++: data) ++: Sig.lit 1 0),
+                    (next, Sig.lit 1 1 ++: shift.slice 1 9)] shift
+  always "at most a frame of bits is left" (bits.leu 10)
+  always "the bit timer stays below the bit time" (tick.ltu (Sig.lit 8 div))
+  -- the bits from the last one still to send upward are 1 (so the line is high when idle)
+  let r ← wire "top" (mux idle (Sig.lit 4 0) (bits - 1))
+  always "the stop bit and the idle level are in place" ((shift ||| ~~~((Sig.lit 10 1023).shlV r)).all)
+  return (shift.bit 0, ~~~idle)
+
+def uartTx (div : Nat) : Module := Module.build "uart_tx" do
+  let send ← input "send" 1
+  let data ← input "data" 8
+  let (tx, busy) ← txLogic div send data
+  output "tx" tx
+  output "busy" busy
+
+def message : List Nat := "Hi from Lee!\r\n".toList.map Char.toNat
+
+/-- The board's design: `message` every `2 ^ (pause + 1)` clocks. -/
+def helloWith (div pause : Nat) : Module := Module.build "hello" do
+  let wait ← reg "wait" (pause + 1) 0
+  let sending ← reg "sending" 1 0
+  let idx ← reg "idx" 4 0
+  let ch ← wire "ch" (switch idx ((List.enum message).map (fun p => (p.1, Sig.lit 8 p.2))) (Sig.lit 8 0))
+  let send ← wire "send" sending
+  let (tx, busy) ← txLogic div send ch
+  let go ← wire "go" (sending &&& ~~~busy)      -- the transmitter takes `ch` in this cycle
+  let lastCh ← wire "last_ch" (idx === Sig.lit 4 (message.length - 1))
+  wait <== wait + 1
+  sending <== select [(wait === 0, Sig.lit 1 1), (go &&& lastCh, Sig.lit 1 0)] sending
+  idx <== select [(go &&& lastCh, Sig.lit 4 0), (go, idx + 1)] idx
+  output "tx" tx
+  output "led_g" (Sig.bit wait pause (Nat.lt_succ_self pause))
+  output "led_r" (~~~sending)                   -- the board's LEDs light at 0
+  always "the index stays in the message" (idx.ltu (Sig.lit 4 message.length))
+
+def uartTx4 : Module := uartTx 4
+
+def uartTest : Test := Test.build "uart" (uartTx 4) do
+  expect "tx" 1
+  poke "data" 0x41        -- 'A' = 0100_0001, sent low bit first
+  poke "send" 1
+  tick
+  poke "send" 0
+  expect "busy" 1
+  expect "tx" 0           -- start bit
+  ticks 4
+  expect "tx" 1           -- bit 0
+  ticks 4
+  expect "tx" 0           -- bit 1
+  ticks 20
+  expect "tx" 1           -- bit 6
+  ticks 4
+  expect "tx" 0           -- bit 7
+  ticks 4
+  expect "tx" 1           -- stop bit
+  ticks 4
+  expect "busy" 0
+  expect "tx" 1
+
+def helloTest : Test := Test.build "hello" (helloWith 4 6) do
+  ticks 2
+  expect "tx" 0           -- the start bit of 'H' (0x48)
+  expect "led_r" 0
+  ticks 16
+  expect "tx" 1           -- its bit 3
+  ticks 25
+  expect "tx" 0           -- the start bit of 'i', right after the stop bit
+
+def hello : Module := helloWith 104 22

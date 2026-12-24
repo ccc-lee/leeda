@@ -109,8 +109,14 @@ def cmdCheck (mods : List (String × Module)) : IO Nat := do
     return 0
   return 1
 
+/-- The module of test `--test NAME` if given, else the top (`--top`, or the last). -/
+def pickModule (mods : List (String × Module)) (tests : List (String × Test)) (args : List String) : Option Module :=
+  match opt ["--test"] args with
+  | some n => (tests.find? (fun t => t.1 == n)).map (fun t => t.2.top)
+  | none => pickTop mods args
+
 def cmdVerilog (mods : List (String × Module)) (tests : List (String × Test)) (args : List String) : IO Nat := do
-  match pickTop mods args with
+  match pickModule mods tests args with
   | none =>
     IO.eprintln "leeda verilog: no module (or no module named by --top)"
     return 1
@@ -136,8 +142,8 @@ def cmdVerilog (mods : List (String × Module)) (tests : List (String × Test)) 
         return 1
     | none => return 0
 
-def cmdSynth (mods : List (String × Module)) (args : List String) : IO Nat := do
-  match pickTop mods args with
+def cmdSynth (mods : List (String × Module)) (tests : List (String × Test)) (args : List String) : IO Nat := do
+  match pickModule mods tests args with
   | none =>
     IO.eprintln "leeda synth: no module (or no module named by --top)"
     return 1
@@ -296,6 +302,21 @@ def gateLoad (top dir arch lib : String) : String :=
     "read_liberty -ignore_miss_func " ++ lib ++ "\nread_verilog " ++ Path.join dir "gate.v" ++ "\n" ++ cells
   else "read_json " ++ Path.join dir "gate.json" ++ "\n"
 
+/-- The base case `equiv_induct` leaves out: the paired registers start equal
+(the gold and gate registers named alike, from their initial values). -/
+def baseScript (top dir cells : String) (regs : List String) : String :=
+  loadBoth top dir cells ++ "equiv_make gold gate equiv\nhierarchy -top equiv\n" ++
+    "sat -verify -seq 1 -set-init-zero" ++
+    String.join (regs.map (fun r => " -prove " ++ Verilog.ident (r ++ "_gold") ++ " " ++ Verilog.ident (r ++ "_gate"))) ++ " equiv\n"
+
+def runBase (want : Bool) (top dir load : String) (paired : List String) :
+    IO (Option (Except IO.Error IO.Process.Output)) := do
+  if !want then return none
+  let script := Path.join dir "equiv_base.ys"
+  IO.writeFile script (baseScript top dir load paired)
+  let b ← IO.Process.output { cmd := "yosys", args := ["-q", "-s", script], timeoutMs := some 60000 }
+  return some b
+
 def methodName (m : String) : String :=
   if m == "sat" then "yosys sat -tempinduct" else "yosys equiv_induct"
 
@@ -327,8 +348,8 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
       let _ ← IO.Process.output { cmd := "cp", args := [g, Path.join dir "gate.json"] }
     | none =>
       if ice then
-        IO.writeFile (Path.join dir "gate.json") (Ice40.mapBest true (Synth.variants m) true).json
-      else if asic then IO.writeFile (Path.join dir "gate.v") ((asicMap.map (fun am => am.verilog)).getD "")
+        IO.writeFile (Path.join dir "gate.json") ((Ice40.mapBest true (Synth.variants m) true).jsonWith true)
+      else if asic then IO.writeFile (Path.join dir "gate.v") ((asicMap.map (fun am => am.verilogWith true)).getD "")
       else IO.writeFile (Path.join dir "gate.json") (Yosys.json n)
     if ice then IO.writeFile (Path.join dir "cells.v") ice40Cells
     let load := gateLoad m.name dir arch lib
@@ -342,10 +363,12 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
       | .ok t => t
       | .error _ => ""
     let inits := m.regs.any (fun r => r.init != 0) || "\"init\"".isInfixOf gateText
-    if method == "induct" && inits then
+    if method == "induct" && inits && (opt ["--gate"] args).isSome then
       IO.eprintln "leeda equiv: warning: --method induct takes registers to start equal; initial values are not checked"
     -- auto: equiv_induct for a short while; if it times out or cannot prove it, sat -tempinduct
-    let first := if method == "auto" then (if inits then "sat" else "induct") else method
+    -- with initial values, a netlist from elsewhere goes to sat -tempinduct (which checks the
+    -- start); leeda's own get equiv_induct plus a check of the paired registers' initial values
+    let first := if method == "auto" then (if inits && (opt ["--gate"] args).isSome then "sat" else "induct") else method
     let firstSecs := if method == "auto" && first == "induct" then "20" else secs
     let r1 ← runYosys first m.name dir firstSecs load
     let retry := match r1 with
@@ -353,6 +376,23 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
       | .error _ => false
     let used := if retry then "sat" else first
     let r ← if retry then runYosys "sat" m.name dir secs load else pure r1
+    -- equiv_induct proved the step; with initial values, prove the paired registers start equal too
+    let regNames := m.regs.map (fun r => r.name)
+    let gateRegs : List String :=
+      if ice then ((Ice40.mapBest true (Synth.variants m) true).regNets true).1.map (fun p => p.1)
+      else if asic then ((asicMap.map (fun am => (am.regWires true).map (fun p => p.1))).getD [])
+      else ((n.names.filter (fun p => !p.2.isEmpty && p.2.all (fun b => n.live.contains b || b < 2))).map (fun p => p.1))
+    let paired := regNames.filter (fun r => gateRegs.contains r)
+    let induct := match r with
+      | .ok o => used == "induct" && o.exitCode == 0
+      | .error _ => false
+    let wantBase := induct && inits && !paired.isEmpty && (opt ["--gate"] args).isNone
+    let base ← runBase wantBase m.name dir load paired
+    let r := match base with
+      | some (.ok b) => if b.exitCode == 0 then r else .ok { b with exitCode := 1,
+          stdout := "the registers do not start equal (yosys sat on the initial state)\n" ++ b.stdout }
+      | some (.error e) => .error e
+      | none => r
     if (opt ["--keep"] args).isNone then
       let _ ← IO.FS.removeAll dir
     match r with
@@ -369,7 +409,8 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
         let what := match opt ["--gate"] args with
           | some g => g
           | none => if ice then iceText else if asic then asicText else netText
-        IO.println ("module " ++ m.name ++ ": " ++ what ++ " is equivalent to the RTL (" ++ methodName used ++ ")")
+        let how := methodName used ++ (if base.isSome then ", initial states by sat" else "")
+        IO.println ("module " ++ m.name ++ ": " ++ what ++ " is equivalent to the RTL (" ++ how ++ ")")
         return 0
       if o.exitCode == 124 then
         IO.println ("module " ++ m.name ++ ": unknown (" ++ methodName used ++ " gave no answer in " ++ secs ++ " s)")
@@ -523,7 +564,9 @@ def cmdFpga (mods : List (String × Module)) (args : List String) : IO Nat := do
   match ← checkedTop "fpga" mods args with
   | none => return 1
   | some m =>
-    let mp := Ice40.mapBest (!flag ["--area"] args) (Synth.variants m) (!flag ["--no-carry"] args)
+    -- --no-reset: no reset pin, the flip-flops start from their initial values at power-up
+    let nets := if flag ["--no-reset"] args then (Synth.variants m).map (fun n => n.tie "rst" false) else Synth.variants m
+    let mp := Ice40.mapBest (!flag ["--area"] args) nets (!flag ["--no-carry"] args)
     let cellNames := (mp.ffs.map (fun f => f.cell)).eraseDups
     let ffText := ", ".intercalate (cellNames.map (fun c =>
       toString (mp.ffs.filter (fun f => f.cell == c)).length ++ " " ++ c))
@@ -580,7 +623,7 @@ def main (mods : List (String × Module)) (tests : List (String × Test)) : IO U
     else if cmd == "list" then cmdList mods tests
     else if cmd == "check" then cmdCheck mods
     else if cmd == "verilog" then cmdVerilog mods tests rest
-    else if cmd == "synth" then cmdSynth mods rest
+    else if cmd == "synth" then cmdSynth mods tests rest
     else if cmd == "gatesim" then cmdGatesim tests rest
     else if cmd == "equiv" then cmdEquiv mods rest
     else if cmd == "fpga" then cmdFpga mods rest

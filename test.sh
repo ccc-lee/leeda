@@ -34,12 +34,17 @@ for f in examples/*.lee; do
   bin/leeda sim --trace "$f" | grep -v '^test ' > "$out/$n.trace" || true
   check "$n" synth bin/leeda synth -o "$out/$n.json" --verilog "$out/${n}_net.v" "$f"
   if have iverilog; then
-    bin/leeda verilog -o "$out/$n.v" --tb "$out/${n}_tb.v" "$f"
-    iverilog -g2012 -o "$out/$n.vvp" "$out/$n.v" "$out/${n}_tb.v"
-    vvp -n "$out/$n.vvp" | grep -v 'finish called' > "$out/$n.iv"
+    # each test: the word-level Verilog and the netlist of its module under iverilog give the simulator's trace
+    : > "$out/$n.iv"; : > "$out/$n.niv"
+    for t in $(bin/leeda list "$f" | awk '$1 == "test" {print $2}'); do
+      bin/leeda verilog --test "$t" -o "$out/${n}_$t.v" --tb "$out/${n}_${t}_tb.v" "$f"
+      iverilog -g2012 -o "$out/$n.vvp" "$out/${n}_$t.v" "$out/${n}_${t}_tb.v"
+      vvp -n "$out/$n.vvp" | grep -v 'finish called' >> "$out/$n.iv"
+      bin/leeda synth --test "$t" --verilog "$out/${n}_${t}_net.v" "$f" > /dev/null
+      iverilog -g2012 -o "$out/${n}_net.vvp" "$out/${n}_${t}_net.v" "$out/${n}_${t}_tb.v"
+      vvp -n "$out/${n}_net.vvp" | grep -v 'finish called' >> "$out/$n.niv"
+    done
     check "$n" iverilog same "$out/$n.trace" "$out/$n.iv"
-    iverilog -g2012 -o "$out/${n}_net.vvp" "$out/${n}_net.v" "$out/${n}_tb.v"
-    vvp -n "$out/${n}_net.vvp" | grep -v 'finish called' > "$out/$n.niv"
     check "$n" netlist same "$out/$n.trace" "$out/$n.niv"
   fi
   [ $quick = 1 ] || check "$n" gatesim bin/leeda gatesim "$f"
@@ -82,6 +87,10 @@ if have yosys; then
     if bin/leeda fpga --asc "$out/counter.asc" --bin "$out/counter.bin" examples/counter.lee > "$out/fpga.log" 2>&1 &&
        [ -s "$out/counter.bin" ]; then echo "ok   counter: iCE40 place, route and bitstream"
     else echo "FAIL counter: iCE40 flow"; tail -5 "$out/fpga.log"; fail=1; fi
+    # the iCEBreaker demo: no reset pin, the board's pins, timing met at 12 MHz
+    if bin/leeda fpga --no-reset --pcf examples/icebreaker.pcf --bin "$out/hello.bin" examples/uart.lee > "$out/hello.log" 2>&1 &&
+       [ -s "$out/hello.bin" ] && grep -q "PASS at 12.00 MHz" "$out/hello.log"; then echo "ok   uart: iCEBreaker bitstream (no reset, pins from the PCF)"
+    else echo "FAIL uart: iCEBreaker flow"; tail -5 "$out/hello.log"; fail=1; fi
   fi
   for m in induct sat; do
     if bin/leeda equiv --method $m --gate "$out/counter_bad.json" examples/counter.lee > "$out/bad_$m.log" 2>&1; then

@@ -286,7 +286,20 @@ def sigS (x : Sig) : String :=
   if x.1 < 2 then (if (x.1 == 1) != x.2 then "1'b1" else "1'b0") else sigV x.1 ++ (if x.2 then "_n" else "")
 
 /-- The mapped design as structural Verilog: one instance per cell. -/
-def Mapped.verilog (m : Mapped) : String :=
+/-- The registers the structural Verilog names: their bits are flip-flops,
+or with `inverted` also flip-flops stored inverted. -/
+def Mapped.regWires (m : Mapped) (inverted : Bool) : List (String × List Nat) :=
+  let n := m.net
+  let ffIds := m.ffs.map (fun f => f.1)
+  let portNames := n.inputs.map (fun p => p.1) ++ n.outputs.map (fun p => p.1) ++ ["clk"]
+  let isInv : Nat → Bool := fun b => match n.node b with
+    | .not d => inverted && ffIds.contains d
+    | _ => false
+  n.names.filter (fun p => !portNames.contains p.1 && !p.2.isEmpty && p.2.all (fun b => ffIds.contains b || isInv b))
+
+/-- The structural Verilog; `forEquiv` also names the registers stored
+inverted (through `~`, for `leeda equiv` only). -/
+def Mapped.verilogWith (m : Mapped) (forEquiv : Bool) : String :=
   let n := m.net
   let ports := ["input clk"] ++ n.inputs.map (fun p => "input " ++ Verilog.range p.2.length ++ Verilog.ident p.1) ++
     n.outputs.map (fun p => "output " ++ Verilog.range p.2.length ++ Verilog.ident p.1)
@@ -307,9 +320,20 @@ def Mapped.verilog (m : Mapped) : String :=
   -- registers keep their names (yosys pairs them with the RTL's in `equiv_make`)
   let ffIds := m.ffs.map (fun f => f.1)
   let portNames := n.inputs.map (fun p => p.1) ++ n.outputs.map (fun p => p.1) ++ ["clk"]
-  let regs := (n.names.filter (fun p => !portNames.contains p.1 && !p.2.isEmpty && p.2.all (fun b => ffIds.contains b))).map
-    (fun p => "  wire " ++ Verilog.range p.2.length ++ Verilog.ident p.1 ++ " = " ++ catV p.2 ++ ";")
+  let invOf : Nat → Option Nat := fun b => match n.node b with
+    | .not d => if forEquiv && ffIds.contains d then some d else none
+    | _ => none
+  let bitV := fun (b : Nat) => match invOf b with
+    | some d => "~" ++ sigV d
+    | none => sigV b
+  let catR := fun (bs : List Nat) => match bs with
+    | [b] => bitV b
+    | _ => "{" ++ ", ".intercalate (bs.reverse.map bitV) ++ "}"
+  let regs := (m.regWires forEquiv).map
+    (fun p => "  (* keep *) wire " ++ Verilog.range p.2.length ++ Verilog.ident p.1 ++ " = " ++ catR p.2 ++ ";")
   "module " ++ Verilog.ident n.name ++ "(" ++ ", ".intercalate ports ++ ");\n" ++
     String.join ((inWires ++ decl ++ cells ++ flops2 ++ regs ++ outs).map (fun l => l ++ "\n")) ++ "endmodule\n"
+
+def Mapped.verilog (m : Mapped) : String := m.verilogWith false
 
 end Leeda.Asic

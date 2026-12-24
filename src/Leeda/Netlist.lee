@@ -254,6 +254,31 @@ def Netlist.muxToXor (n : Netlist) : Netlist :=
   let rl := fun (l : List (String × List Nat)) => l.map (fun p => (p.1, p.2.map rn))
   { r.1 with nodes := nodes, inputs := rl n.inputs, outputs := rl n.outputs, names := rl n.names }
 
+/-- The netlist with input `name` tied to `v` (and constants folded): e.g. no
+reset, the registers starting from their initial values. -/
+def Netlist.tie (n : Netlist) (name : String) (v : Bool) : Netlist :=
+  let r := (List.range n.nodes.size).foldl (fun (acc : Netlist × HashMap Nat Nat) i =>
+    let nl := acc.1
+    let rn := fun (x : Nat) => acc.2.getD x x
+    let put := fun (r : Nat × Netlist) => (r.2, acc.2.insert i r.1)
+    match n.node i with
+    | .const _ => acc
+    | .input p b => if p == name then (nl, acc.2.insert i (if v then 1 else 0)) else put (nl.push (.input p b))
+    | .not a => put (nl.mkNot (rn a))
+    | .and a b => put (nl.mkAnd (rn a) (rn b))
+    | .or a b => put (nl.mkOr (rn a) (rn b))
+    | .xor a b => put (nl.mkXor (rn a) (rn b))
+    | .mux s a b => put (nl.mkMux (rn s) (rn a) (rn b))
+    | .dff nm b ini d => put (nl.push (.dff nm b ini d))) (Netlist.empty n.name, HashMap.empty)
+  let rn := fun (x : Nat) => r.2.getD x x
+  let nodes := (List.range r.1.nodes.size).foldl (fun (arr : Array Node) i =>
+    match r.1.node i with
+    | .dff nm b ini d => arr.set! i (.dff nm b ini (rn d))
+    | _ => arr) r.1.nodes
+  let rl := fun (l : List (String × List Nat)) => l.map (fun p => (p.1, p.2.map rn))
+  { r.1 with nodes := nodes, inputs := rl (n.inputs.filter (fun p => p.1 != name)), outputs := rl n.outputs,
+    names := rl n.names }
+
 /-- One node of `lower`'s rebuild. -/
 def lowerStep (xorOk muxOk : Bool) (n : Netlist) (acc : Netlist × HashMap Nat Nat) (i : Nat) : Netlist × HashMap Nat Nat :=
   let nl := acc.1

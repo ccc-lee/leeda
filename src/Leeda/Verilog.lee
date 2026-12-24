@@ -11,9 +11,22 @@ def range (w : Nat) : String := if w ≤ 1 then "" else "[" ++ toString (w - 1) 
 def isIdChar (c : Char) : Bool := c.isAlphanum || c == '_'
 
 /-- A Verilog identifier for a leeda name. -/
+/-- Verilog's reserved words: a signal so named is written as an escaped identifier. -/
+def keywords : List String :=
+  ["always", "and", "assign", "automatic", "begin", "buf", "case", "casex", "casez", "cell", "config", "deassign",
+   "default", "defparam", "design", "disable", "edge", "else", "end", "endcase", "endconfig", "endfunction",
+   "endgenerate", "endmodule", "endprimitive", "endspecify", "endtable", "endtask", "event", "for", "force",
+   "forever", "fork", "function", "generate", "genvar", "if", "ifnone", "initial", "inout", "input", "instance",
+   "integer", "join", "large", "liblist", "library", "localparam", "macromodule", "medium", "module", "nand",
+   "negedge", "nmos", "nor", "not", "or", "output", "parameter", "pmos", "posedge", "primitive", "pulldown",
+   "pullup", "real", "realtime", "reg", "release", "repeat", "signed", "small", "specify", "specparam",
+   "strong0", "strong1", "supply0", "supply1", "table", "task", "time", "tran", "tri", "tri0", "tri1", "triand",
+   "trior", "trireg", "unsigned", "use", "vectored", "wait", "wand", "weak0", "weak1", "while", "wire", "wor",
+   "xnor", "xor", "assert", "assume", "property", "logic", "bit", "byte", "int", "string"]
+
 def ident (n : String) : String :=
   let s := String.mk (n.toList.map (fun c => if isIdChar c then c else '_'))
-  if s.isEmpty then "_" else s
+  if s.isEmpty then "_" else if keywords.contains s then "\\" ++ s ++ " " else s
 
 structure Out where
   /-- declarations, latest first -/

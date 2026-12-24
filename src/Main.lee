@@ -18,7 +18,8 @@ def commands : List (String × String) := [
   ("equiv", "prove the netlist equal to the RTL with yosys; --method auto|induct|sat, --timeout SECS (120; exit 3 = unknown), --keep DIR, --gate NET.json (check that netlist instead),\n" ++
     "            --arch ice40 (check the LUT mapping)"),
   ("fpga", "iCE40: LUT mapping; -o OUT.json, --asc OUT.asc / --bin OUT.bin (nextpnr-ice40, icepack), --pcf PINS.pcf,\n" ++
-    "            --device up5k --package sg48, --seed N, --area (area flow first: fewer LUTs, maybe more levels), --no-carry, -v"),
+    "            --device up5k --package sg48, --seed N, --area (area flow first: fewer LUTs, maybe more levels), --no-carry, -v,\n" ++
+    "            --no-reset (no reset pin: the flip-flops start from their initial values)"),
   ("asic", "standard cells (SKY130 hd): -o OUT.v, --lib FILE.lib, --sta; `gatesim sky130`, `equiv --arch sky130`"),
   ("formal", "prove the module's properties (`always`) with yosys: proof, counterexample or unknown; --depth N"),
   ("sta", "static timing of the SKY130 mapping (Liberty NLDM tables): clock period, fmax, critical path"),

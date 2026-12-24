@@ -7,8 +7,8 @@ Lee is not Lean: read `/Users/Shared/ccc/2027/lee/skills/lee/SKILL.md` (or the i
 - `src/Leeda/Hdl.lee` the DSL (`Sig n`, `Build`); `Sim.lee` simulator and test benches; `Verilog.lee` IR → Verilog;
   `Driver.lee` the subcommands, run inside the program generated from a design file; `src/Main.lee` the `leeda` command.
 - Lee quirks met so far: `where` helpers cannot call the function they belong to; a `def X.check` makes `.check` inside
-  it resolve to itself; `match` on strings in `do` may fail (`BEq String` literal patterns) — use `if`; `let` bound
-  before a `match` cannot depend on it; contracts need `ensures` with `requires`; an `if … then … else` whose `else` is on the next line must line up with the `if` (or put it on one line); no `let rec`; `show` and `cases h : e` are unavailable.
+  it resolve to itself; (fixed in Lee 0.145, old code may still work around them: string-literal `match`, a `let` before a `match`
+  depending on it, `requires` without `ensures`); an `if … then … else` whose `else` is on the next line must line up with the `if` (or put it on one line); no `let rec`; `show` and `cases h : e` are unavailable.
 - Lee keeps changing (its runtime can be mid-edit: then `LEEDA_VM=1 ./test.sh --quick` avoids `lee build`): run `./test.sh` with the newest lee (`LEE=/Users/Shared/ccc/2027/lee/target/debug/lee`) before each
   commit; never edit the lee repo — write needs into `doc/lee-requests.md`.
 - Commits: `<area>: <what changed>`, one per version; mark the version ✅ in the roadmap.
