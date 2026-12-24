@@ -14,8 +14,11 @@ def commands : List (String × String) := [
   ("check", "check the modules (widths, names)"),
   ("verilog", "write the module as Verilog; --top NAME, -o FILE.v, --tb TB.v [--test NAME]"),
   ("synth", "synthesize to a gate netlist; --top NAME, -o OUT.json (yosys JSON), --verilog OUT.v"),
-  ("gatesim", "run the tests on the synthesized netlist; --test NAME, --trace"),
-  ("equiv", "prove the netlist equal to the RTL with yosys; --method auto|induct|sat, --timeout SECS (120; exit 3 = unknown), --keep DIR, --gate NET.json (check that netlist instead)"),
+  ("gatesim", "run the tests on the synthesized netlist; `gatesim ice40`: on the LUT mapping; --test NAME, --trace"),
+  ("equiv", "prove the netlist equal to the RTL with yosys; --method auto|induct|sat, --timeout SECS (120; exit 3 = unknown), --keep DIR, --gate NET.json (check that netlist instead),\n" ++
+    "            --arch ice40 (check the LUT mapping)"),
+  ("fpga", "iCE40: LUT mapping; -o OUT.json, --asc OUT.asc / --bin OUT.bin (nextpnr-ice40, icepack), --pcf PINS.pcf,\n" ++
+    "            --device up5k --package sg48, --seed N, -v"),
   ("help", "this text")]
 
 def usage : String :=

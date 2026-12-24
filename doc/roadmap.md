@@ -59,7 +59,7 @@ leeda/
 
 ## 里程碑
 
-狀態：✅ 完成　🚧 進行中　⬜ 未開始
+版本號是實作順序，表格依主題分組。狀態：✅ 完成　🚧 進行中　⏸ 暫停（等待 Lee）　⬜ 未開始
 
 ### M1 Lee HDL 前端與 RTL 模擬
 
@@ -75,25 +75,26 @@ leeda/
 | v0.3 | `leeda equiv --method auto\|induct\|sat`：`induct` 是 yosys `equiv_make`/`equiv_induct`（依名稱配對，快）；`sat` 是兩個設計的 miter 以 `sat -tempinduct` 從全零狀態證明（乘法器也能證，`mac` 約 30 秒）；`auto` 先 `induct` 20 秒，逾時改 `sat`。`--gate NET.json` 檢查任何網表；`test.sh` 確認壞掉的網表會被兩種方法駁回。ABC `dprove` 的 AIGER 流程還不對（miter 寫成 AIGER 後在第 0 拍就報不等），留待之後 | ✅ |
 | v0.4 | 原生執行：每個子指令預設以 `lee build` 編成原生程式（以設計檔、leeda 原始碼、同目錄 `.lee` 檔與 lee 版本的雜湊快取在 `build/cache/`），`gcd` 的 gatesim 從 26 秒降到 0.5 秒；`--vm` 改回 VM。DSL：`sext`、`shlV`/`shrV`/`sraV`（桶形位移器）、`switch`、`Mem`（暫存器檔，`read`/`write`）；範例 `fifo`、`shifter`、`shiftreg`（以遞迴產生的 n 級移位暫存器） | ✅ |
 | v0.5 | 運算子層證明（`Leeda.Proof.Arith`，kernel 檢查）：合成的算術電路改寫成對閘代數 `Leeda.Gates` 泛型（`Netlist` 上建節點、`Bool` 上計算），所以證明的就是合成實際執行的定義。已證：`addc_spec`、`add_eval`（= `Expr.eval` 的 `+`）、`sub_eval`、`sub_carry_le`、`ult_eval`、`eq_eval`、`val_inj`，以及連到 IR 的 `blast_add`/`blast_sub`。尚未證：乘法、有號比較、`Netlist.mk…` 的常數折疊與結構雜湊（目前由 gatesim 與 yosys 等價檢查把關）| ✅ |
-| v0.6 | `leeda prove`：對具體設計產生 Lee 定理檔，`bv_decide` 證明網表一步 = RTL 一步（translation validation，kernel 檢查），與 yosys 的結果互相印證 | ⬜ |
-| v0.7 | 網表最佳化（重寫規則、常數暫存器、重複暫存器合併），每個最佳化都以 `equiv` 驗證；與 yosys `synth` 的元件數比較 | ⬜ |
-| v0.8 | 設計性質：DSL 裡的 `assert`，模擬時檢查；以 `mealy_invariant` 或 yosys `sat -tempinduct` 證明 | ⬜ |
+| v0.6 | `leeda prove`：對具體設計產生 Lee 定理檔，`bv_decide` 證明網表一步 = RTL 一步。**暫停（等 Lee）**：實驗中把網表寫成 `let` 鏈，`bv_decide` 會把共用的節點展開，6 位元漣波加法器超過 5 分鐘，16 位元被記憶體耗盡殺掉；需要 `bv_decide` 保留 `let` 共用（DAG），見 lee-requests #10 | ⏸ |
+| v0.11 | 網表最佳化（重寫規則、常數暫存器、重複暫存器合併），每個最佳化都以 `equiv` 驗證；與 yosys `synth` 的元件數比較 | ⬜ |
+| v0.12 | 設計性質：DSL 裡的 `assert`，模擬時檢查；以 `mealy_invariant` 或 yosys `sat -tempinduct` 證明 | ⬜ |
 
 ### M3 FPGA 流程（iCE40）
 
 | 版本 | 內容 | 狀態 |
 |---|---|---|
-| v0.9 | LUT4 對映（`SB_LUT4`、`SB_CARRY`、`SB_DFF*`），輸出 nextpnr-ice40 讀得的 JSON；`leeda fpga --pcf --asc --bin`（nextpnr-ice40 + icepack）；`leeda gatesim ice40` | ⬜ |
-| v0.10 | 區塊 RAM（`SB_RAM40_4K`）：DSL 的 `mem`；IO（`SB_IO`）、時脈 | ⬜ |
-| v0.11 | iCEBreaker 範例（blinky、UART），時序報告；自己的佈局繞線（仿 rueda 的退火 + PathFinder）是長期項目 | ⬜ |
+| v0.7 | `Leeda.Ice40`：4 輸入 LUT 對映（每個節點列舉至多 10 個 ≤4 葉的 cut，取深度最小者，從輸出與 DFF 輸入覆蓋；INIT 由錐體在 16 種輸入上求值），輸出 `SB_LUT4`/`SB_DFF` 的 JSON；`leeda fpga`（`-o`、`--asc`、`--bin`、`--pcf`、`--device`、`--package`、`--seed`）呼叫 nextpnr-ice40 與 icepack，印出使用率與最高頻率；`leeda gatesim ice40`（LUT 由 INIT 還原成多工樹再模擬）；`leeda equiv --arch ice40`（yosys 以 SB_LUT4/SB_DFF 模型證明對映後的網表等於 RTL）。counter：22 LUT、約 99 MHz（UP5K）| ✅ |
+| v0.8 | FPGA 品質：LUT 數目前是 yosys `synth_ice40` 的 1.2–2.6 倍（counter 22 對 12+6 carry，fifo 115 對 44）。改進：致能／同步重置正反器（`SB_DFFE`、`SB_DFFSR`、`SB_DFFSS`、`SB_DFFESR`…）吸收保持多工與重置邏輯；面積導向的 cut 選擇（area flow、多次精煉）；加法器用 `SB_CARRY` 進位鏈 | ⬜ |
+| v0.9 | 區塊 RAM（`SB_RAM40_4K`）：DSL 的 `mem` 對映到 BRAM；IO（`SB_IO`）、時脈 | ⬜ |
+| v0.10 | iCEBreaker 範例（blinky、UART），時序報告；自己的佈局繞線（仿 rueda 的退火 + PathFinder）是長期項目 | ⬜ |
 
 ### M4 ASIC 流程（sky130）
 
 | 版本 | 內容 | 狀態 |
 |---|---|---|
-| v0.12 | 標準元件對映（Liberty 讀取、sky130_fd_sc_hd），`leeda asic --map-only --verilog`；`leeda gatesim sky130` | ⬜ |
-| v0.13 | OpenROAD 流程（需安裝 OpenROAD，先問使用者）：佈局、CTS、繞線、GDS；或仿 rueda 自己的擺置繞線 | ⬜ |
-| v0.14 | 靜態時序分析、功耗估計、DRC/LVS（KLayout） | ⬜ |
+| v0.13 | 標準元件對映（Liberty 讀取、sky130_fd_sc_hd），`leeda asic --map-only --verilog`；`leeda gatesim sky130` | ⬜ |
+| v0.14 | OpenROAD 流程（需安裝 OpenROAD，先問使用者）：佈局、CTS、繞線、GDS；或仿 rueda 自己的擺置繞線 | ⬜ |
+| v0.15 | 靜態時序分析、功耗估計、DRC/LVS（KLayout） | ⬜ |
 
 ### M5 網頁介面
 
@@ -102,8 +103,8 @@ sim / synth / equiv / gatesim、波形檢視（VCD）、網表統計與電路圖
 
 | 版本 | 內容 | 狀態 |
 |---|---|---|
-| v0.15 | `leeda serve`：本機 HTTP 伺服器（或由 Node 啟動 leeda 子行程），JSON API 對應各子指令；網頁沿用 rueda 的編輯器、步驟列、波形面板 | ⬜ |
-| v0.16 | 瀏覽器內執行：Lee 編譯到 WebAssembly 後（需 Lee 支援，見 lee-requests），不需要伺服器 | ⬜ |
+| v0.16 | `leeda serve`：本機 HTTP 伺服器（或由 Node 啟動 leeda 子行程），JSON API 對應各子指令；網頁沿用 rueda 的編輯器、步驟列、波形面板 | ⬜ |
+| v0.17 | 瀏覽器內執行：Lee 編譯到 WebAssembly 後（需 Lee 支援，見 lee-requests），不需要伺服器 | ⬜ |
 
 ### M6 之後（仿 rueda）
 

@@ -8,4 +8,5 @@ import Leeda.Netlist
 import Leeda.Synth
 import Leeda.Yosys
 import Leeda.GateSim
+import Leeda.Ice40
 import Leeda.Driver

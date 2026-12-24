@@ -13,3 +13,4 @@ leeda 開發中遇到、需要 Lee 提供或修正的事項。leeda 目前以 wo
 | 7 | `let x := …` 之後的 `match` 若 `x` 用到被比對的值會報 `the let-bound x depends on the matched value`（`fun` 內的 `let v := fun i => vs.getD i …` 也會） | 把 `match` 抽成獨立函式 |
 | 8 | `IO.Process` 能設逾時 | 經 `sh -c 'timeout N …'` |
 | 9 | Lee → WebAssembly（網頁介面在瀏覽器內執行 leeda） | 暫用本機伺服器 |
+| 10 | `bv_decide`（與 `bool_decide`）保留 `let` 的共用：把網表寫成 `let n5 := n4 != n3 …` 的鏈，共用節點被展開成樹，漣波加法器的進位鏈指數成長（6 位元 > 5 分鐘，16 位元記憶體耗盡）。有了 DAG 版，`leeda prove` 就能對每個設計做 kernel 檢查的 translation validation | 暫停 v0.6；等價由 yosys 檢查 |

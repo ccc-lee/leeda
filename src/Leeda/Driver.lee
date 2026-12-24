@@ -7,6 +7,7 @@ import Leeda.Verilog
 import Leeda.Synth
 import Leeda.Yosys
 import Leeda.GateSim
+import Leeda.Ice40
 
 namespace Leeda.Driver
 
@@ -182,13 +183,17 @@ def cmdGatesim (tests : List (String × Test)) (args : List String) : IO Nat := 
         IO.eprintln ("error: " ++ e)
       failed := failed + 1
     else
-      let n := Synth.synth t.top
+      let n0 := Synth.synth t.top
+      let n := if flag ["ice40"] args then (Ice40.map n0).toNetlist else n0
       let r := GateSim.run n t
       if flag ["--trace"] args then
         for l in r.1 do
           IO.println l
       if r.2.isEmpty then
-        IO.println ("test " ++ name ++ ": ok on the netlist (" ++ toString n.prune.cellCount ++ " cells)")
+        let lutText := "the iCE40 LUT netlist (" ++ toString (Ice40.map n0).luts.length ++ " LUTs)"
+        let gateText := "the netlist (" ++ toString n.prune.cellCount ++ " cells)"
+        let what := if flag ["ice40"] args then lutText else gateText
+        IO.println ("test " ++ name ++ ": ok on " ++ what)
       else
         IO.println ("test " ++ name ++ ": FAILED on the netlist")
         for e in r.2 do
@@ -196,11 +201,20 @@ def cmdGatesim (tests : List (String × Test)) (args : List String) : IO Nat := 
         failed := failed + 1
   return (if failed == 0 then 0 else 1)
 
-/-- Reads the RTL as `gold` and the netlist as `gate`. -/
-def loadBoth (top dir : String) : String :=
+/-- Models of the iCE40 cells the mapping uses (as in Lattice's library). -/
+def ice40Cells : String :=
+  "module SB_LUT4(output O, input I0, input I1, input I2, input I3);\n" ++
+  "  parameter [15:0] LUT_INIT = 16'h0000;\n  assign O = LUT_INIT[{I3, I2, I1, I0}];\nendmodule\n" ++
+  "module SB_DFF(output reg Q, input C, input D);\n  always @(posedge C) Q <= D;\nendmodule\n"
+
+/-- Reads the RTL as `gold` and the netlist as `gate` (with the iCE40 cell
+models when `cells.v` is in `dir`). -/
+def loadBoth (top dir : String) (cells : Bool) : String :=
   let t := Verilog.ident top
   "read_verilog " ++ Path.join dir "gold.v" ++ "\nprep -top " ++ t ++ "\nrename " ++ t ++ " gold\ndesign -stash gold\n" ++
-  "read_json " ++ Path.join dir "gate.json" ++ "\nrename " ++ t ++ " gate\ndesign -stash gate\n" ++
+  "read_json " ++ Path.join dir "gate.json" ++ "\n" ++
+  (if cells then "read_verilog " ++ Path.join dir "cells.v" ++ "\nhierarchy -top " ++ t ++ "\nflatten\nprep -top " ++ t ++ "\n" else "") ++
+  "rename " ++ t ++ " gate\ndesign -stash gate\n" ++
   "design -copy-from gold -as gold gold\ndesign -copy-from gate -as gate gate\n"
 
 /-- `induct`: yosys pairs the signals by name (`equiv_make`) and proves each
@@ -209,18 +223,18 @@ pair by induction (`equiv_induct`): fast when the registers correspond.
 all-zero state (`sat -tempinduct`, after the reset the states are reachable);
 slower, but it also finishes on designs that are hard for `equiv_induct`
 (multipliers). -/
-def equivScript (method top dir : String) : String :=
+def equivScript (method top dir : String) (cells : Bool) : String :=
   if method == "sat" then
-    loadBoth top dir ++ "miter -equiv -flatten -make_assert gold gate miter\nhierarchy -top miter\nasync2sync\n" ++
+    loadBoth top dir cells ++ "miter -equiv -flatten -make_assert gold gate miter\nhierarchy -top miter\nasync2sync\n" ++
       "sat -verify -prove-asserts -tempinduct -set-init-zero -seq 1 miter\n"
   else
-    loadBoth top dir ++ "equiv_make gold gate equiv\nhierarchy -top equiv\nequiv_simple -seq 2\nequiv_induct -seq 2\n" ++
+    loadBoth top dir cells ++ "equiv_make gold gate equiv\nhierarchy -top equiv\nequiv_simple -seq 2\nequiv_induct -seq 2\n" ++
       "equiv_status -assert\n"
 
 /-- Runs one method: 0 proven, 1 refuted or failed, 124 timeout. -/
-def runYosys (method top dir secs : String) : IO (Except IO.Error IO.Process.Output) := do
+def runYosys (method top dir secs : String) (cells : Bool) : IO (Except IO.Error IO.Process.Output) := do
   let script := Path.join dir ("equiv_" ++ method ++ ".ys")
-  IO.writeFile script (equivScript method top dir)
+  IO.writeFile script (equivScript method top dir cells)
   IO.Process.output { cmd := "sh", args := ["-c",
     "if command -v timeout >/dev/null; then exec timeout " ++ secs ++ " yosys -q -s \"$0\"; else exec yosys -q -s \"$0\"; fi",
     script] }
@@ -237,23 +251,28 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
     let dir := (opt ["--keep"] args).getD (Path.join tmp ("leeda-equiv-" ++ toString stamp))
     let _ ← IO.FS.createDirAll dir
     let n := Synth.synth m
+    let ice := (opt ["--arch"] args) == some "ice40"
     IO.writeFile (Path.join dir "gold.v") (Verilog.module m)
     match opt ["--gate"] args with
     | some g =>
       -- a netlist from elsewhere (yosys JSON whose top module has the module's name)
       let _ ← IO.Process.output { cmd := "cp", args := [g, Path.join dir "gate.json"] }
-    | none => IO.writeFile (Path.join dir "gate.json") (Yosys.json n)
+    | none =>
+      if ice then
+        IO.writeFile (Path.join dir "gate.json") (Ice40.map n).json
+      else IO.writeFile (Path.join dir "gate.json") (Yosys.json n)
+    if ice then IO.writeFile (Path.join dir "cells.v") ice40Cells
     let method := (opt ["--method"] args).getD "auto"
     let secs := (opt ["--timeout"] args).getD "120"
-    -- auto: equiv_induct for a short while, then sat -tempinduct
+    -- auto: equiv_induct for a short while; if it times out or cannot prove it, sat -tempinduct
     let first := if method == "auto" then "induct" else method
     let firstSecs := if method == "auto" then "20" else secs
-    let r1 ← runYosys first m.name dir firstSecs
+    let r1 ← runYosys first m.name dir firstSecs ice
     let retry := match r1 with
-      | .ok o => method == "auto" && o.exitCode == 124
+      | .ok o => method == "auto" && o.exitCode != 0
       | .error _ => false
     let used := if retry then "sat" else first
-    let r ← if retry then runYosys "sat" m.name dir secs else pure r1
+    let r ← if retry then runYosys "sat" m.name dir secs ice else pure r1
     if (opt ["--keep"] args).isNone then
       let _ ← IO.FS.removeAll dir
     match r with
@@ -262,9 +281,11 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
       return 2
     | .ok o =>
       if o.exitCode == 0 then
+        let iceText := "iCE40 mapping (" ++ toString (Ice40.map n).luts.length ++ " LUTs)"
+        let netText := "netlist (" ++ toString n.prune.cellCount ++ " cells)"
         let what := match opt ["--gate"] args with
           | some g => g
-          | none => "netlist (" ++ toString n.prune.cellCount ++ " cells)"
+          | none => if ice then iceText else netText
         IO.println ("module " ++ m.name ++ ": " ++ what ++ " is equivalent to the RTL (" ++ methodName used ++ ")")
         return 0
       if o.exitCode == 124 then
@@ -275,7 +296,72 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
       IO.print o.stderr
       return 1
 
-def usage : String := "usage: leeda <sim|list|check|verilog|synth|gatesim|equiv> [options] FILE.lee"
+/-- Runs a tool, printing its output when it fails (or always with `verbose`). -/
+def tool (cmd : String) (args : List String) (verbose : Bool) : IO (Option IO.Process.Output) := do
+  match ← IO.Process.output { cmd := cmd, args := args } with
+  | .error e =>
+    IO.eprintln ("leeda: cannot run " ++ cmd ++ ": " ++ toString e)
+    return none
+  | .ok o =>
+    if verbose || o.exitCode != 0 then
+      IO.print o.stdout
+      IO.eprint o.stderr
+    return some o
+
+/-- The lines of nextpnr's log worth showing: utilization and the clock. -/
+def pnrSummary (log : String) : List String :=
+  let util := (log.lines.filter (fun l => ("ICESTORM_LC:".isInfixOf l || "SB_IO:".isInfixOf l ||
+    "ICESTORM_RAM:".isInfixOf l) && "/".isInfixOf l && !("wirelen".isInfixOf l))).map (fun l => (l.drop 5).trim)
+  let fmax := (log.lines.filter (fun l => "Max frequency for clock".isInfixOf l)).getLast?
+  (util.eraseDups ++ (fmax.map (fun l => [(l.drop 5).trim])).getD []).map (fun l => "  " ++ l)
+
+def cmdFpga (mods : List (String × Module)) (args : List String) : IO Nat := do
+  match ← checkedTop "fpga" mods args with
+  | none => return 1
+  | some m =>
+    let n := Synth.synth m
+    let mp := Ice40.map n
+    IO.println ("module " ++ m.name ++ ": " ++ toString mp.luts.length ++ " SB_LUT4, " ++
+      toString mp.dffs.length ++ " SB_DFF, LUT depth " ++ toString mp.depth)
+    let stamp ← IO.monoNanosNow
+    let tmp := (← IO.getEnv "TMPDIR").getD "/tmp"
+    let jpath := (opt ["-o", "--json"] args).getD (Path.join tmp ("leeda-ice40-" ++ toString stamp ++ ".json"))
+    let _ ← writeOut jpath mp.json
+    let ascOpt := opt ["--asc"] args
+    let binOpt := opt ["--bin"] args
+    if ascOpt.isNone && binOpt.isNone then return 0
+    let asc := ascOpt.getD (Path.join tmp ("leeda-ice40-" ++ toString stamp ++ ".asc"))
+    let device := (opt ["--device"] args).getD "up5k"
+    let package := (opt ["--package"] args).getD "sg48"
+    let pcf := match opt ["--pcf"] args with
+      | some p => ["--pcf", p]
+      | none => ["--pcf-allow-unconstrained"]
+    let seed := match opt ["--seed"] args with
+      | some k => ["--seed", k]
+      | none => []
+    match ← tool "nextpnr-ice40" (["--" ++ device, "--package", package, "--json", jpath, "--asc", asc] ++ pcf ++ seed)
+        (flag ["-v"] args) with
+    | none => return 2
+    | some o =>
+      if o.exitCode != 0 then
+        if "sb_io".isInfixOf o.stderr && "Unable to find a placement".isInfixOf o.stderr then
+          IO.eprintln ("leeda fpga: the design has more I/O pins than the package (" ++ device ++ " " ++ package ++
+            "); try --device hx8k --package ct256")
+        return 1
+      IO.println ("placed and routed (nextpnr-ice40 --" ++ device ++ " --package " ++ package ++ "):")
+      for l in pnrSummary o.stderr do
+        IO.println l
+      match binOpt with
+      | none => return 0
+      | some b =>
+        match ← tool "icepack" [asc, b] (flag ["-v"] args) with
+        | none => return 2
+        | some o2 =>
+          if o2.exitCode != 0 then return 1
+          IO.println ("bitstream: " ++ b)
+          return 0
+
+def usage : String := "usage: leeda <sim|list|check|verilog|synth|gatesim|equiv|fpga> [options] FILE.lee"
 
 def main (mods : List (String × Module)) (tests : List (String × Test)) : IO Unit := do
   let raw ← IO.getArgs
@@ -290,6 +376,7 @@ def main (mods : List (String × Module)) (tests : List (String × Test)) : IO U
     else if cmd == "synth" then cmdSynth mods rest
     else if cmd == "gatesim" then cmdGatesim tests rest
     else if cmd == "equiv" then cmdEquiv mods rest
+    else if cmd == "fpga" then cmdFpga mods rest
     else do
       IO.eprintln usage
       pure 2
