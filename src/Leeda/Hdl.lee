@@ -130,9 +130,22 @@ infix:50 " === " => Sig.eq
 infix:50 " =/= " => Sig.ne
 infixl:67 " ++: " => Sig.concat
 
-/-- The value for the first key equal to `sel`, else `dflt`. -/
+/-- The value for key `v` (the first case with that key), else `dflt`. -/
+def caseOf {n : Nat} (cases : List (Nat × Sig n)) (dflt : Sig n) (v : Nat) : Sig n :=
+  match cases.find? (fun c => c.1 == v) with
+  | some c => c.2
+  | none => dflt
+
+/-- A mux tree over selector bits `i` down to 0, for the keys `base + …`. -/
+def muxTree {n : Nat} (selE : Expr) (leaf : Nat → Sig n) : Nat → Nat → Sig n
+  | 0, base => leaf base
+  | i + 1, base => mux ⟨.slice selE i 1⟩ (muxTree selE leaf i (base + 2 ^ i)) (muxTree selE leaf i base)
+
+/-- The value for the first key equal to `sel`, else `dflt`. A selector of at
+most 4 bits gets a balanced mux tree on its bits (k levels, not one per case). -/
 def switch {k n : Nat} (sel : Sig k) (cases : List (Nat × Sig n)) (dflt : Sig n) : Sig n :=
-  select (cases.map (fun c => (sel === Sig.lit k c.1, c.2))) dflt
+  if k ≤ 4 then muxTree sel.e (caseOf cases dflt) k 0
+  else select (cases.map (fun c => (sel === Sig.lit k c.1, c.2))) dflt
 
 -- ---- the builder ----
 

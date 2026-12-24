@@ -398,10 +398,11 @@ def mapWith (byDepth : Bool) (nIn : Netlist) (carry : Bool) : Mapped :=
   let fo := fanouts n roots
   let p1 := mapPass n roots fo byDepth found
   -- a carry no LUT packs with (a comparator's: only the carry out is used)
-  -- costs a cell of its own and an inverter: map those as LUTs instead
+  -- costs a cell of its own and an inverter: for area map those as LUTs instead;
+  -- for depth keep them (in LUTs the comparison is a ripple, one LUT per bit or two)
   let paired := p1.2.1.filter (fun c => p1.1.any (fun l => packedWith c l))
   let keep := paired.foldl (fun (h : HashMap Nat Carry) c => h.insert c.co c) HashMap.empty
-  let p2 := if paired.length == p1.2.1.length then p1 else mapPass n roots fo byDepth keep
+  let p2 := if byDepth || paired.length == p1.2.1.length then p1 else mapPass n roots fo byDepth keep
   let luts := p2.1
   let used := p2.2.1
   let cs := p2.2.2
