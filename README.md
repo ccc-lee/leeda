@@ -1,2 +1,38 @@
 # leeda
-An EDA in Lee Language.
+
+An EDA toolchain written in [Lee](https://github.com/ccc2027/lee), whose hardware description language is
+also Lee. Modeled on [rueda](https://github.com/ccc-eda/rueda) (`reda`). Roadmap (Chinese): [doc/roadmap.md](doc/roadmap.md).
+
+```lee
+import Leeda
+open Leeda
+
+def counter : Module := Module.build "counter" do
+  let en ← input "en" 1
+  let q ← reg "q" 8 0
+  q <== mux en (q + 1) q
+  output "count" q
+
+def counterTest : Test := Test.build "counter" counter do
+  poke "en" 1
+  ticks 3
+  expect "count" 3
+```
+
+Signals are `Sig n`: widths are types, so `a + b` with different widths, or a slice outside a signal, is an
+error from Lee's checker.
+
+```sh
+bin/leeda sim examples/counter.lee            # run the tests; --trace, --vcd wave.vcd, --test NAME
+bin/leeda verilog -o counter.v examples/counter.lee   # word-level Verilog; --tb tb.v: an iverilog testbench
+bin/leeda list examples/alu.lee
+bin/leeda check examples/alu.lee
+./test.sh                                     # unit tests + every example (simulator vs iverilog)
+```
+
+Needs Lee (`LEE=/path/to/lee`, default `lee` on `PATH`; tested with the version `./test.sh` prints) and,
+for the cross-checks, iverilog (later: yosys, nextpnr-ice40).
+
+## License
+
+MIT

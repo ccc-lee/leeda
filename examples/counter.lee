@@ -1,0 +1,28 @@
+/-! An 8-bit counter with enable and a wrap flag. -/
+import Leeda
+open Leeda
+
+def counter : Module := Module.build "counter" do
+  let en ← input "en" 1
+  let q ← reg "q" 8 0
+  q <== mux en (q + 1) q
+  output "count" q
+  output "wrap" (q === 255)
+
+def counterTest : Test := Test.build "counter" counter do
+  expect "count" 0
+  poke "en" 1
+  tick
+  expect "count" 1
+  ticks 3
+  expect "count" 4
+  poke "en" 0
+  ticks 5
+  expect "count" 4
+  poke "en" 1
+  ticks 251
+  expect "count" 255
+  expect "wrap" 1
+  tick
+  expect "count" 0
+  expect "wrap" 0

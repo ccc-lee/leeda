@@ -1,0 +1,164 @@
+/-! The hardware description language: Lee itself. A signal is a `Sig n`, an
+`n`-bit expression; widths are checked by Lee's type checker. A module is
+written in the `Build` monad:
+
+    def counter : Module := Module.build "counter" do
+      let en ← input "en" 1
+      let q ← reg "q" 8 0
+      q <== mux en (q + 1) q
+      output "count" q
+-/
+import Leeda.Ir
+
+namespace Leeda
+
+/-- A plain state monad. -/
+def St (σ α : Type) : Type := σ → α × σ
+def St.pure {σ α : Type} (a : α) : St σ α unfolding St := fun s => (a, s)
+def St.bind {σ α β : Type} (x : St σ α) (f : α → St σ β) : St σ β unfolding St :=
+  fun s => let r := x s; f r.1 r.2
+instance {σ : Type} : Monad (St σ) := ⟨St.pure, St.bind⟩
+def St.get {σ : Type} : St σ σ unfolding St := fun s => (s, s)
+def St.set {σ : Type} (s : σ) : St σ Unit unfolding St := fun _ => ((), s)
+def St.modify {σ : Type} (f : σ → σ) : St σ Unit unfolding St := fun s => ((), f s)
+def St.run {σ α : Type} (x : St σ α) (s : σ) : α × σ unfolding St := x s
+
+/-- An `n`-bit signal. -/
+structure Sig (n : Nat) where
+  e : Expr
+
+namespace Sig
+
+def lit (n v : Nat) : Sig n := ⟨.const n v⟩
+instance {n k : Nat} : OfNat (Sig n) k := ⟨⟨.const n k⟩⟩
+
+def add {n : Nat} (a b : Sig n) : Sig n := ⟨.add a.e b.e⟩
+def sub {n : Nat} (a b : Sig n) : Sig n := ⟨.sub a.e b.e⟩
+def mul {n : Nat} (a b : Sig n) : Sig n := ⟨.mul a.e b.e⟩
+instance {n : Nat} : Add (Sig n) := ⟨Sig.add⟩
+instance {n : Nat} : Sub (Sig n) := ⟨Sig.sub⟩
+instance {n : Nat} : Mul (Sig n) := ⟨Sig.mul⟩
+
+def and {n : Nat} (a b : Sig n) : Sig n := ⟨.and a.e b.e⟩
+def or {n : Nat} (a b : Sig n) : Sig n := ⟨.or a.e b.e⟩
+def xor {n : Nat} (a b : Sig n) : Sig n := ⟨.xor a.e b.e⟩
+def not {n : Nat} (a : Sig n) : Sig n := ⟨.not a.e⟩
+
+def eq {n : Nat} (a b : Sig n) : Sig 1 := ⟨.eq a.e b.e⟩
+def ne {n : Nat} (a b : Sig n) : Sig 1 := ⟨.not (.eq a.e b.e)⟩
+def ltu {n : Nat} (a b : Sig n) : Sig 1 := ⟨.ult a.e b.e⟩
+def lts {n : Nat} (a b : Sig n) : Sig 1 := ⟨.slt a.e b.e⟩
+def leu {n : Nat} (a b : Sig n) : Sig 1 := ⟨.not (.ult b.e a.e)⟩
+def les {n : Nat} (a b : Sig n) : Sig 1 := ⟨.not (.slt b.e a.e)⟩
+
+def shl {n : Nat} (a : Sig n) (k : Nat) : Sig n := ⟨.shl a.e k⟩
+def shr {n : Nat} (a : Sig n) (k : Nat) : Sig n := ⟨.shr a.e k⟩
+
+def concat {m n : Nat} (hi : Sig m) (lo : Sig n) : Sig (m + n) := ⟨.concat hi.e lo.e⟩
+
+/-- Bits `lo .. lo + w - 1`; the range must lie inside the signal. -/
+def slice {n : Nat} (a : Sig n) (lo w : Nat) : Sig w
+    requires h : lo + w ≤ n
+    ensures result.e = Expr.slice a.e lo w
+    := ⟨.slice a.e lo w⟩
+
+/-- Bit `i`. -/
+def bit {n : Nat} (a : Sig n) (i : Nat) : Sig 1
+    requires h : i < n
+    ensures result.e = Expr.slice a.e i 1
+    := ⟨.slice a.e i 1⟩
+
+/-- Zero extension to `m ≥ n` bits. -/
+def zext {n : Nat} (a : Sig n) (m : Nat) : Sig m
+    requires h : n ≤ m
+    ensures result.e = (if m == n then a.e else Expr.concat (Expr.const (m - n) 0) a.e)
+    := ⟨if m == n then a.e else .concat (.const (m - n) 0) a.e⟩
+
+/-- The low `m ≤ n` bits. -/
+def trunc {n : Nat} (a : Sig n) (m : Nat) : Sig m
+    requires h : m ≤ n
+    ensures result.e = Expr.slice a.e 0 m
+    := ⟨.slice a.e 0 m⟩
+
+def any {n : Nat} (a : Sig n) : Sig 1 := ⟨.redOr a.e⟩
+def all {n : Nat} (a : Sig n) : Sig 1 := ⟨.redAnd a.e⟩
+def parity {n : Nat} (a : Sig n) : Sig 1 := ⟨.redXor a.e⟩
+
+end Sig
+
+/-- `s ? a : b` -/
+def mux {n : Nat} (s : Sig 1) (a b : Sig n) : Sig n := ⟨.mux s.e a.e b.e⟩
+
+/-- The value of the first true condition, else `dflt`. -/
+def select {n : Nat} : List (Sig 1 × Sig n) → Sig n → Sig n
+  | [], d => d
+  | (c, v) :: rest, d => mux c v (select rest d)
+
+instance {n : Nat} : AndOp (Sig n) := ⟨Sig.and⟩
+instance {n : Nat} : OrOp (Sig n) := ⟨Sig.or⟩
+instance {n : Nat} : Xor (Sig n) := ⟨Sig.xor⟩
+prefix:max "~~~" => Sig.not
+infix:50 " === " => Sig.eq
+infix:50 " =/= " => Sig.ne
+infixl:67 " ++: " => Sig.concat
+
+-- ---- the builder ----
+
+structure BState where
+  name : String
+  inputs : List Port
+  /-- latest first -/
+  wires : List (String × Expr)
+  regs : List Reg
+  outputs : List (String × Expr)
+  fresh : Nat
+
+abbrev Build (α : Type) : Type := St BState α
+
+/-- An input port. -/
+def input (name : String) (n : Nat) : Build (Sig n) := do
+  St.modify (fun s => { s with inputs := s.inputs ++ [{ name := name, width := n }] })
+  return ⟨.ref name n⟩
+
+/-- An output port. -/
+def output {n : Nat} (name : String) (v : Sig n) : Build Unit :=
+  St.modify (fun s => { s with outputs := s.outputs ++ [(name, v.e)] })
+
+/-- A named wire holding `v`: later uses read the wire, so the logic is built once. -/
+def wire {n : Nat} (name : String) (v : Sig n) : Build (Sig n) := do
+  St.modify (fun s => { s with wires := (name, v.e) :: s.wires })
+  return ⟨.ref name n⟩
+
+/-- A wire with a generated name (`_t0`, `_t1`, …). -/
+def node {n : Nat} (v : Sig n) : Build (Sig n) := do
+  let s ← St.get
+  let name := "_t" ++ toString s.fresh
+  St.set { s with fresh := s.fresh + 1 }
+  wire name v
+
+/-- A register with value `init` after reset; it keeps its value until `<==`
+gives it a next value. -/
+def reg (name : String) (n : Nat) (init : Nat) : Build (Sig n) := do
+  St.modify (fun s => { s with regs := s.regs ++ [{ name := name, width := n, init := init,
+    next := .ref name n }] })
+  return ⟨.ref name n⟩
+
+def setNext (rs : List Reg) (name : String) (v : Expr) : List Reg :=
+  rs.map (fun r => if r.name == name then { r with next := v } else r)
+
+/-- The register `r` takes the value `v` at the next clock edge. -/
+def assignNext {n : Nat} (r : Sig n) (v : Sig n) : Build Unit :=
+  match r.e with
+  | .ref name _ => St.modify (fun s => { s with regs := setNext s.regs name v.e })
+  | _ => St.pure ()
+
+infix:40 " <== " => assignNext
+
+/-- The module a builder describes. -/
+def Module.build (name : String) (b : Build Unit) : Module :=
+  let s := (b.run { name := name, inputs := [], wires := [], regs := [], outputs := [],
+    fresh := 0 }).2
+  { name := name, inputs := s.inputs, wires := s.wires.reverse, regs := s.regs,
+    outputs := s.outputs }
+
+end Leeda

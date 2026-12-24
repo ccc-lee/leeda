@@ -1,0 +1,138 @@
+/-! IR → word-level Verilog, the reference for yosys (equivalence) and
+iverilog (co-simulation). Every operator node becomes its own wire, so
+Verilog's context-dependent widths never change a result. -/
+import Leeda.Ir
+import Leeda.Sim
+
+namespace Leeda.Verilog
+
+def range (w : Nat) : String := if w ≤ 1 then "" else "[" ++ toString (w - 1) ++ ":0] "
+
+def isIdChar (c : Char) : Bool := c.isAlphanum || c == '_'
+
+/-- A Verilog identifier for a leeda name. -/
+def ident (n : String) : String :=
+  let s := String.mk (n.toList.map (fun c => if isIdChar c then c else '_'))
+  if s.isEmpty then "_" else s
+
+structure Out where
+  /-- declarations, latest first -/
+  lines : List String
+  fresh : Nat
+
+/-- Declares a wire of width `w` holding `rhs`, returning its name. -/
+def emitWire (w : Nat) (rhs : String) (o : Out) : String × Out :=
+  let n := "_e" ++ toString o.fresh
+  (n, { lines := ("  wire " ++ range w ++ n ++ " = " ++ rhs ++ ";") :: o.lines, fresh := o.fresh + 1 })
+
+def constText (w v : Nat) : String := toString (if w == 0 then 1 else w) ++ "'d" ++ toString (trunc w v)
+
+/-- The expression as a name (a port, register, wire or `_eN`). -/
+def emit : Expr → Out → String × Out
+  | .const w v, o => emitWire w (constText w v) o
+  | .ref n _, o => (ident n, o)
+  | .not a, o => let r := emit a o; emitWire a.width ("~" ++ r.1) r.2
+  | .and a b, o =>
+    let ra := emit a o
+    let rb := emit b ra.2
+    emitWire a.width (ra.1 ++ " & " ++ rb.1) rb.2
+  | .or a b, o =>
+    let ra := emit a o
+    let rb := emit b ra.2
+    emitWire a.width (ra.1 ++ " | " ++ rb.1) rb.2
+  | .xor a b, o =>
+    let ra := emit a o
+    let rb := emit b ra.2
+    emitWire a.width (ra.1 ++ " ^ " ++ rb.1) rb.2
+  | .add a b, o =>
+    let ra := emit a o
+    let rb := emit b ra.2
+    emitWire a.width (ra.1 ++ " + " ++ rb.1) rb.2
+  | .sub a b, o =>
+    let ra := emit a o
+    let rb := emit b ra.2
+    emitWire a.width (ra.1 ++ " - " ++ rb.1) rb.2
+  | .mul a b, o =>
+    let ra := emit a o
+    let rb := emit b ra.2
+    emitWire a.width (ra.1 ++ " * " ++ rb.1) rb.2
+  | .eq a b, o =>
+    let ra := emit a o
+    let rb := emit b ra.2
+    emitWire 1 (ra.1 ++ " == " ++ rb.1) rb.2
+  | .ult a b, o =>
+    let ra := emit a o
+    let rb := emit b ra.2
+    emitWire 1 (ra.1 ++ " < " ++ rb.1) rb.2
+  | .slt a b, o =>
+    let ra := emit a o
+    let rb := emit b ra.2
+    emitWire 1 ("$signed(" ++ ra.1 ++ ") < $signed(" ++ rb.1 ++ ")") rb.2
+  | .mux s a b, o =>
+    let rs := emit s o
+    let ra := emit a rs.2
+    let rb := emit b ra.2
+    emitWire a.width (rs.1 ++ " ? " ++ ra.1 ++ " : " ++ rb.1) rb.2
+  | .concat h l, o =>
+    let rh := emit h o
+    let rl := emit l rh.2
+    emitWire (h.width + l.width) ("{" ++ rh.1 ++ ", " ++ rl.1 ++ "}") rl.2
+  | .slice a lo w, o =>
+    let r := emit a o
+    if a.width == 1 then emitWire w r.1 r.2 else
+    emitWire w (r.1 ++ "[" ++ toString (lo + w - 1) ++ ":" ++ toString lo ++ "]") r.2
+  | .shl a k, o => let r := emit a o; emitWire a.width (r.1 ++ " << " ++ toString k) r.2
+  | .shr a k, o => let r := emit a o; emitWire a.width (r.1 ++ " >> " ++ toString k) r.2
+  | .redOr a, o => let r := emit a o; emitWire 1 ("|" ++ r.1) r.2
+  | .redAnd a, o => let r := emit a o; emitWire 1 ("&" ++ r.1) r.2
+  | .redXor a, o => let r := emit a o; emitWire 1 ("^" ++ r.1) r.2
+
+/-- The module: ports `clk`, `rst`, the inputs and the outputs. -/
+def module (m : Module) : String :=
+  let ports := ["input clk", "input rst"] ++
+    m.inputs.map (fun p => "input " ++ range p.width ++ ident p.name) ++
+    m.outputs.map (fun o => "output " ++ range o.2.width ++ ident o.1)
+  let regDecls := m.regs.map (fun r => "  reg " ++ range r.width ++ ident r.name ++ ";")
+  -- wires
+  let o1 := m.wires.foldl (fun (o : Out) w =>
+      let r := emit w.2 o
+      { r.2 with lines := ("  wire " ++ range w.2.width ++ ident w.1 ++ " = " ++ r.1 ++ ";") :: r.2.lines })
+    { lines := [], fresh := 0 }
+  -- register next values
+  let o2 := m.regs.foldl (fun (acc : Out × List String) r =>
+      let e := emit r.next acc.1
+      (e.2, acc.2 ++ ["      " ++ ident r.name ++ " <= " ++ e.1 ++ ";"]))
+    (o1, [])
+  -- outputs
+  let o3 := m.outputs.foldl (fun (o : Out) p =>
+      let r := emit p.2 o
+      { r.2 with lines := ("  assign " ++ ident p.1 ++ " = " ++ r.1 ++ ";") :: r.2.lines })
+    o2.1
+  let resets := m.regs.map (fun r => "      " ++ ident r.name ++ " <= " ++ constText r.width r.init ++ ";")
+  let always := if m.regs.isEmpty then [] else
+    ["  always @(posedge clk)", "    if (rst) begin"] ++ resets ++ ["    end else begin"] ++ o2.2 ++
+      ["    end"]
+  let body := regDecls ++ o3.lines.reverse ++ always
+  "module " ++ ident m.name ++ "(" ++ ", ".intercalate ports ++ ");\n" ++
+    String.join (body.map (fun l => l ++ "\n")) ++ "endmodule\n"
+
+/-- A test bench for iverilog that drives the inputs like `t` and prints
+the same `cycle name value` lines as the simulator's trace. -/
+def testbench (t : Test) : String :=
+  let m := t.top
+  let decls := m.inputs.map (fun p => "  reg " ++ range p.width ++ ident p.name ++ " = 0;") ++
+    m.outputs.map (fun o => "  wire " ++ range o.2.width ++ ident o.1 ++ ";")
+  let conns := [".clk(clk)", ".rst(rst)"] ++ m.inputs.map (fun p => "." ++ ident p.name ++ "(" ++ ident p.name ++ ")") ++
+    m.outputs.map (fun o => "." ++ ident o.1 ++ "(" ++ ident o.1 ++ ")")
+  let act : Act → String := fun a => match a with
+    | .poke n v => "    " ++ ident n ++ " = " ++ toString v ++ ";\n"
+    | .expect n _ => "    #1 $display(\"%0d " ++ n ++ " %0d\", cycle, dut." ++ ident n ++ ");\n"
+    | .peek n => "    #1 $display(\"%0d " ++ n ++ " %0d\", cycle, dut." ++ ident n ++ ");\n"
+    | .tick k => "    repeat (" ++ toString k ++ ") begin #1 clk = 1; #1 clk = 0; cycle = cycle + 1; end\n"
+  "`timescale 1ns/1ns\nmodule tb;\n  reg clk = 0;\n  reg rst = 1;\n  integer cycle = 0;\n" ++
+    String.join (decls.map (fun l => l ++ "\n")) ++
+    "  " ++ ident m.name ++ " dut(" ++ ", ".intercalate conns ++ ");\n" ++
+    "  initial begin\n    #1 clk = 1; #1 clk = 0; rst = 0;\n" ++
+    String.join (t.acts.map act) ++ "    $finish;\n  end\nendmodule\n"
+
+end Leeda.Verilog

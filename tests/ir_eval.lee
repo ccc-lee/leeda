@@ -1,0 +1,35 @@
+-- The word-level semantics on small cases.
+import Leeda
+open Leeda
+
+def look (n : String) : Nat := if n == "a" then 200 else if n == "b" then 100 else 0
+def a8 : Expr := .ref "a" 8
+def b8 : Expr := .ref "b" 8
+
+#eval (Expr.add a8 b8).eval look
+-- expect: 44
+#eval (Expr.sub b8 a8).eval look
+-- expect: 156
+#eval (Expr.mul a8 b8).eval look
+-- expect: 32
+#eval (Expr.not a8).eval look
+-- expect: 55
+#eval (Expr.slt a8 b8).eval look
+-- expect: 1
+#eval (Expr.ult a8 b8).eval look
+-- expect: 0
+#eval (Expr.concat (.const 4 3) a8).eval look
+-- expect: 968
+#eval (Expr.slice a8 3 4).eval look
+-- expect: 9
+#eval (Expr.shl a8 2).eval look
+-- expect: 32
+#eval (Expr.shr a8 2).eval look
+-- expect: 50
+#eval (Expr.redXor a8).eval look
+-- expect: 1
+#eval (Expr.redAnd (.const 3 7)).eval look
+-- expect: 1
+
+theorem add_wraps : (Expr.add (.const 8 200) (.const 8 100)).eval (fun _ => 0) = 44
+    unfolding Expr.eval Expr.width trunc := by decide

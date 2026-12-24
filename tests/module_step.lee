@@ -1,0 +1,49 @@
+-- Module.step (the reference semantics) against the simulator.
+import Leeda
+open Leeda
+
+def acc : Module := Module.build "acc" do
+  let x ← input "x" 4
+  let s ← reg "s" 4 3
+  let t ← node (s + x)
+  s <== t
+  output "y" t
+
+def go : Nat → Env → List Nat → List Nat
+  | 0, _, _ => []
+  | _, _, [] => []
+  | k + 1, st, x :: xs =>
+    let r := acc.step [("x", x)] st
+    r.1.head!.2 :: go k r.2 xs
+
+#eval go 5 acc.initState [1, 2, 3, 4, 5]
+-- expect: [4, 6, 9, 13, 2]
+
+def accTest : Test := Test.build "acc" acc do
+  poke "x" 1
+  peek "y"
+  tick
+  poke "x" 2
+  peek "y"
+  tick
+  poke "x" 3
+  peek "y"
+  tick
+  poke "x" 4
+  peek "y"
+  tick
+  poke "x" 5
+  peek "y"
+
+#eval accTest.run.trace
+-- expect: ["0 y 4", "1 y 6", "2 y 9", "3 y 13", "4 y 2"]
+
+#eval acc.problems
+-- expect: []
+
+def bad : Module := { name := "bad", inputs := [{ name := "a", width := 4 }],
+  wires := [("w", .add (.ref "a" 4) (.ref "z" 4))], regs := [],
+  outputs := [("o", .ref "w" 3)] }
+
+#eval bad.problems
+-- expect: ["`z` is not defined before its use", "`w` has width 4, used as 3"]

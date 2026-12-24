@@ -1,0 +1,9 @@
+-- error: type mismatch
+-- Widths are types: adding a 4-bit and an 8-bit signal does not check.
+import Leeda
+open Leeda
+
+def m : Module := Module.build "m" do
+  let a ← input "a" 4
+  let b ← input "b" 8
+  output "y" (a + b)

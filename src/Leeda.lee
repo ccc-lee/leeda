@@ -1,0 +1,7 @@
+/-! leeda: an EDA toolchain in Lee, with Lee as the hardware description
+language. A design file imports this module. -/
+import Leeda.Ir
+import Leeda.Hdl
+import Leeda.Sim
+import Leeda.Verilog
+import Leeda.Driver

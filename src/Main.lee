@@ -1,0 +1,115 @@
+/-! The `leeda` command, git style: `leeda <subcommand> [options] FILE.lee`.
+
+A design file is Lee: leeda finds its top-level `def NAME : Module` and
+`def NAME : Test` declarations, appends a `main` that hands them to
+`Leeda.Driver`, and runs the result with `lee run` (`LEE_PATH` pointing at
+leeda's `src/` and the file's directory). The file's line numbers are kept,
+so Lee's error messages point into it. -/
+
+def version : String := "0.1.0"
+
+def commands : List (String × String) := [
+  ("sim", "run the tests (RTL simulation); --test NAME, --trace, --vcd FILE.vcd"),
+  ("list", "list the modules and tests"),
+  ("check", "check the modules (widths, names)"),
+  ("verilog", "write the module as Verilog; --top NAME, -o FILE.v, --tb TB.v [--test NAME]"),
+  ("help", "this text")]
+
+def usage : String :=
+  "leeda " ++ version ++ ": an EDA toolchain in Lee, with Lee as the HDL\n\n" ++
+  "usage: leeda <command> [options] FILE.lee\n\n" ++
+  String.join (commands.map (fun c => "  " ++ String.rightpad 10 ' ' c.1 ++ c.2 ++ "\n")) ++
+  "\nenvironment: LEEDA_HOME (leeda's checkout; set by bin/leeda), LEE (the lee executable)\n"
+
+/-- The name declared by a line `def NAME : TYPE …` when TYPE is `ty` (or `Leeda.ty`). -/
+def declOf (ty : String) (line : String) : Option String :=
+  if !line.startsWith "def " then none else
+  match (line.drop 4).splitOn " : " with
+  | name :: rest :: _ =>
+    let n := name.trim
+    let t := rest.trim
+    if n.isEmpty || n.contains ' ' then none
+    else if t.startsWith (ty ++ " ") || t == ty || t.startsWith ("Leeda." ++ ty ++ " ") then some n
+    else none
+  | _ => none
+
+def listText (names : List String) : String :=
+  "[" ++ ", ".intercalate (names.map (fun n => "(\"" ++ n ++ "\", " ++ n ++ ")")) ++ "]"
+
+def hasMain (src : String) : Bool :=
+  src.lines.any (fun l => l.startsWith "def main " || l.startsWith "def main:")
+
+def runFile (h lee file cmd : String) (opts : List String) : IO Nat := do
+  match ← IO.FS.readFile file with
+  | .error e =>
+    IO.eprintln ("leeda: " ++ toString e)
+    return 2
+  | .ok src =>
+    if hasMain src then
+      IO.eprintln ("leeda: " ++ file ++ " defines `main`; a design file must not")
+      return 2
+    let mods := src.lines.filterMap (declOf "Module")
+    let tests := src.lines.filterMap (declOf "Test")
+    let driver := src ++ "\n\ndef main : IO Unit := Leeda.Driver.main " ++ listText mods ++ " " ++
+      listText tests ++ "\n"
+    let tmp := (← IO.getEnv "TMPDIR").getD "/tmp"
+    let stamp ← IO.monoNanosNow
+    let stem := Path.stem file
+    let dir := Path.join tmp ("leeda-" ++ toString stamp)
+    let _ ← IO.FS.createDirAll dir
+    let dfile := Path.join dir (stem ++ ".lee")
+    IO.writeFile dfile driver
+    let fdir0 := Path.parent file
+    let fdir := if fdir0.isEmpty then "." else fdir0
+    let lp := Path.join h "src" ++ ":" ++ fdir
+    let r ← IO.Process.output { cmd := "env", args := ["LEE_PATH=" ++ lp, lee, "run", dfile, "--", cmd] ++ opts }
+    let _ ← IO.FS.removeAll dir
+    match r with
+    | .error e =>
+      IO.eprintln ("leeda: cannot run " ++ lee ++ ": " ++ toString e)
+      return 2
+    | .ok o =>
+      IO.print o.stdout
+      -- Lee's errors name the generated file: point them at the design file
+      IO.eprint (o.stderr.replace dfile file)
+      return o.exitCode
+
+def run (cmd : String) (rest : List String) : IO Nat := do
+  let files := rest.filter (fun a => a.endsWith ".lee")
+  let opts := rest.filter (fun a => !(a.endsWith ".lee"))
+  let home ← IO.getEnv "LEEDA_HOME"
+  let lee ← IO.getEnv "LEE"
+  match home, files with
+  | none, _ =>
+    IO.eprintln "leeda: LEEDA_HOME is not set (run leeda through bin/leeda)"
+    return 2
+  | some h, [file] => runFile h (lee.getD "lee") file cmd opts
+  | some _, [] =>
+    IO.eprintln ("leeda " ++ cmd ++ ": no FILE.lee")
+    return 2
+  | some _, _ =>
+    IO.eprintln ("leeda " ++ cmd ++ ": one design file at a time")
+    return 2
+
+def dispatch (cmd : String) (rest : List String) : IO Nat := do
+  if cmd == "help" || cmd == "--help" || cmd == "-h" then
+    IO.print usage
+    return 0
+  if cmd == "--version" || cmd == "version" then
+    IO.println ("leeda " ++ version)
+    return 0
+  if (commands.map (fun c => c.1)).contains cmd then
+    run cmd rest
+  else
+    IO.eprintln ("leeda: unknown command `" ++ cmd ++ "`\n")
+    IO.eprint usage
+    return 2
+
+def main : IO Unit := do
+  let raw ← IO.getArgs
+  let args := if raw.head? == some "--" then raw.drop 1 else raw
+  match args with
+  | [] => IO.print usage
+  | cmd :: rest =>
+    let code ← dispatch cmd rest
+    if code != 0 then IO.exit code

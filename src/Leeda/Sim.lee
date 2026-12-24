@@ -1,0 +1,166 @@
+/-! RTL simulation: a cycle-based simulator over the word-level IR, test
+benches written in Lee, and VCD waveforms.
+
+    def counterTest : Test := Test.build "counter" counter do
+      poke "en" 1
+      tick
+      expect "count" 1
+-/
+import Std.HashMap
+import Leeda.Ir
+import Leeda.Hdl
+
+namespace Leeda
+
+/-- One step of a test bench. -/
+inductive Act where
+  /-- drive an input (holds until the next `poke` of it) -/
+  | poke (name : String) (v : Nat)
+  /-- check a signal's value in the current cycle -/
+  | expect (name : String) (v : Nat)
+  /-- print a signal's value in the current cycle -/
+  | peek (name : String)
+  /-- clock edges -/
+  | tick (n : Nat)
+  deriving Repr, Inhabited
+
+structure Test where
+  name : String
+  top : Module
+  acts : List Act
+  deriving Repr, Inhabited
+
+abbrev TB (α : Type) : Type := St (List Act) α
+
+def poke (name : String) (v : Nat) : TB Unit := St.modify (fun l => .poke name v :: l)
+def expect (name : String) (v : Nat) : TB Unit := St.modify (fun l => .expect name v :: l)
+def peek (name : String) : TB Unit := St.modify (fun l => .peek name :: l)
+def tick : TB Unit := St.modify (fun l => .tick 1 :: l)
+def ticks (n : Nat) : TB Unit := St.modify (fun l => .tick n :: l)
+
+def Test.build (name : String) (m : Module) (tb : TB Unit) : Test :=
+  { name := name, top := m, acts := (tb.run []).2.reverse }
+
+-- ---- the simulator ----
+
+abbrev Vals := HashMap String Nat
+
+structure SimState where
+  inputs : Vals
+  regs : Vals
+  cycle : Nat
+
+def SimState.init (m : Module) : SimState :=
+  { inputs := HashMap.ofList (m.inputs.map (fun p => (p.name, 0))),
+    regs := HashMap.ofList (m.regs.map (fun r => (r.name, trunc r.width r.init))),
+    cycle := 0 }
+
+/-- Every named value in the current cycle: inputs, registers, wires, outputs. -/
+def SimState.env (m : Module) (s : SimState) : Vals :=
+  let base := s.regs.fold (fun acc k v => acc.insert k v) s.inputs
+  let w := m.wires.foldl (fun (acc : Vals) p => acc.insert p.1 (p.2.eval (fun n => acc.getD n 0))) base
+  m.outputs.foldl (fun (acc : Vals) p => acc.insert p.1 (p.2.eval (fun n => w.getD n 0))) w
+
+/-- The clock edge, given this cycle's values. -/
+def SimState.tick (m : Module) (s : SimState) (env : Vals) : SimState :=
+  { s with
+    regs := HashMap.ofList (m.regs.map (fun r => (r.name, trunc r.width (r.next.eval (fun n => env.getD n 0))))),
+    cycle := s.cycle + 1 }
+
+def widthIn (m : Module) (name : String) : Option Nat :=
+  match m.inputs.find? (fun p => p.name == name) with
+  | some p => some p.width
+  | none =>
+    match m.regs.find? (fun r => r.name == name) with
+    | some r => some r.width
+    | none =>
+      match m.wires.find? (fun w => w.1 == name) with
+      | some w => some w.2.width
+      | none => (m.outputs.find? (fun o => o.1 == name)).map (fun o => o.2.width)
+
+/-- What a test run produced. -/
+structure SimResult where
+  /-- `cycle name value` per `expect` and `show`, in order -/
+  trace : List String
+  /-- failed expectations and errors -/
+  errors : List String
+  /-- the values sampled before every clock edge and at the end -/
+  samples : List Vals
+  cycles : Nat
+
+structure RunState where
+  s : SimState
+  trace : List String
+  errors : List String
+  samples : List Vals
+
+def runActs (m : Module) : List Act → RunState → RunState
+  | [], r => r
+  | a :: rest, r =>
+    let next := match a with
+      | .poke n v =>
+        match m.inputs.find? (fun p => p.name == n) with
+        | some p => { r with s := { r.s with inputs := r.s.inputs.insert n (trunc p.width v) } }
+        | none => { r with errors := ("cycle " ++ toString r.s.cycle ++ ": `" ++ n ++ "` is not an input") :: r.errors }
+      | .expect n v =>
+        let env := r.s.env m
+        match env.get? n with
+        | some got =>
+          let line := toString r.s.cycle ++ " " ++ n ++ " " ++ toString got
+          if got == v then { r with trace := line :: r.trace } else
+            { r with trace := line :: r.trace,
+                     errors := ("cycle " ++ toString r.s.cycle ++ ": `" ++ n ++ "` = " ++ toString got ++
+                       ", expected " ++ toString v) :: r.errors }
+        | none => { r with errors := ("cycle " ++ toString r.s.cycle ++ ": no signal `" ++ n ++ "`") :: r.errors }
+      | .peek n =>
+        let env := r.s.env m
+        { r with trace := (toString r.s.cycle ++ " " ++ n ++ " " ++ toString (env.getD n 0)) :: r.trace }
+      | .tick k => tickN m k r
+    runActs m rest next
+where
+  tickN (m : Module) : Nat → RunState → RunState
+    | 0, r => r
+    | k + 1, r =>
+      let env := r.s.env m
+      tickN m k { r with s := r.s.tick m env, samples := env :: r.samples }
+
+/-- Runs a test bench on its module. -/
+def Test.run (t : Test) : SimResult :=
+  let r := runActs t.top t.acts { s := SimState.init t.top, trace := [], errors := [], samples := [] }
+  { trace := r.trace.reverse, errors := r.errors.reverse,
+    samples := (r.s.env t.top :: r.samples).reverse, cycles := r.s.cycle }
+
+-- ---- VCD ----
+
+def binStr (w v : Nat) : String :=
+  String.join ((List.range w).reverse.map (fun i => if bitOf v i then "1" else "0"))
+
+/-- The VCD identifier of signal `i`: base 94 over `!` … `~`. -/
+partial def vcdId (i : Nat) : String :=
+  let c := String.mk [Char.ofNat (33 + i % 94)]
+  if i < 94 then c else vcdId (i / 94 - 1) ++ c
+
+def vcdValue (w v : Nat) (id : String) : String :=
+  if w == 1 then binStr 1 v ++ id else "b" ++ binStr w v ++ " " ++ id
+
+/-- The signals a VCD shows: inputs, registers, named wires (not `_t…`), outputs. -/
+def vcdSignals (m : Module) : List Port :=
+  m.inputs ++ m.regs.map (fun r => ({ name := r.name, width := r.width } : Port)) ++
+    (m.wires.filter (fun w => !(w.1.startsWith "_"))).map (fun w => ({ name := w.1, width := w.2.width } : Port)) ++
+    m.outputs.map (fun o => ({ name := o.1, width := o.2.width } : Port))
+
+/-- A VCD file: one sample per cycle (time 10·cycle), the clock rising at 10·cycle + 5. -/
+def vcd (m : Module) (samples : List Vals) : String :=
+  let sigs := List.enum (vcdSignals m)
+  let header := "$timescale 1ns $end\n$scope module " ++ m.name ++ " $end\n" ++
+    "$var wire 1 " ++ vcdId 0 ++ " clk $end\n" ++
+    String.join (sigs.map (fun p => "$var wire " ++ toString p.2.width ++ " " ++ vcdId (p.1 + 1) ++
+      " " ++ p.2.name ++ " $end\n")) ++
+    "$upscope $end\n$enddefinitions $end\n"
+  let body := String.join ((List.enum samples).map (fun cs =>
+    "#" ++ toString (10 * cs.1) ++ "\n0" ++ vcdId 0 ++ "\n" ++
+    String.join (sigs.map (fun p => vcdValue p.2.width (cs.2.getD p.2.name 0) (vcdId (p.1 + 1)) ++ "\n")) ++
+    "#" ++ toString (10 * cs.1 + 5) ++ "\n1" ++ vcdId 0 ++ "\n"))
+  header ++ body
+
+end Leeda

@@ -1,0 +1,5 @@
+[package]
+name = "leeda"
+version = "0.1.0"
+description = "An EDA toolchain in Lee, with Lee as the hardware description language"
+main = "src/Main.lee"

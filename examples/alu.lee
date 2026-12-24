@@ -1,0 +1,47 @@
+/-! A combinational 8-bit ALU: the operation selects add, sub, and, or, xor,
+shift, set-less-than (signed and unsigned). -/
+import Leeda
+open Leeda
+
+def alu : Module := Module.build "alu" do
+  let a ← input "a" 8
+  let b ← input "b" 8
+  let op ← input "op" 3
+  let y := select [
+    (op === 0, a + b),
+    (op === 1, a - b),
+    (op === 2, a &&& b),
+    (op === 3, a ||| b),
+    (op === 4, a ^^^ b),
+    (op === 5, a.shl 1),
+    (op === 6, Sig.zext (a.lts b) 8),
+    (op === 7, Sig.zext (a.ltu b) 8)] 0
+  let r ← wire "r" y
+  output "y" r
+  output "zero" (r === 0)
+  output "hi" (Sig.slice r 4 4)
+
+def aluTest : Test := Test.build "alu" alu do
+  poke "a" 200
+  poke "b" 100
+  poke "op" 0
+  expect "y" 44
+  poke "op" 1
+  expect "y" 100
+  poke "op" 2
+  expect "y" 64
+  poke "op" 3
+  expect "y" 236
+  poke "op" 4
+  expect "y" 172
+  poke "op" 5
+  expect "y" 144
+  expect "hi" 9
+  poke "op" 6
+  expect "y" 1
+  poke "op" 7
+  expect "y" 0
+  poke "a" 5
+  poke "b" 5
+  poke "op" 1
+  expect "zero" 1

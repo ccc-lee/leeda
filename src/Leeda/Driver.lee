@@ -1,0 +1,149 @@
+/-! The subcommands, run inside the program `leeda` builds from a design file:
+the file's text followed by
+`def main : IO Unit := Leeda.Driver.main [("counter", counter)] [("t", t)]`. -/
+import Leeda.Ir
+import Leeda.Sim
+import Leeda.Verilog
+
+namespace Leeda.Driver
+
+/-- The value after `--name` (or `-n`). -/
+def opt : List String → List String → Option String
+  | _, [] => none
+  | names, a :: rest =>
+    if names.contains a then
+      match rest with
+      | v :: _ => some v
+      | [] => none
+    else opt names rest
+
+/-- Every value after `--name`. -/
+def opts : List String → List String → List String
+  | _, [] => []
+  | names, a :: rest =>
+    if names.contains a then
+      match rest with
+      | v :: more => v :: opts names more
+      | [] => []
+    else opts names rest
+
+def flag (names : List String) (args : List String) : Bool := args.any (fun a => names.contains a)
+
+def writeOut (path text : String) : IO Bool := do
+  match ← IO.FS.writeFile path text with
+  | .ok _ => return true
+  | .error e =>
+    IO.eprintln ("leeda: " ++ toString e)
+    return false
+
+/-- The module `--top NAME` names, else the last one. -/
+def pickTop (mods : List (String × Module)) (args : List String) : Option Module :=
+  match opt ["--top", "-s"] args with
+  | some n =>
+    match mods.find? (fun p => p.1 == n || p.2.name == n) with
+    | some p => some p.2
+    | none => none
+  | none => (mods.getLast?).map (fun p => p.2)
+
+def problems (m : Module) : List String := m.problems.map (fun e => m.name ++ ": " ++ e)
+
+/-- `vcd` for test `t` of several: FILE.vcd, or FILE_<test>.vcd. -/
+def vcdPath (path : String) (several : Bool) (t : String) : String :=
+  if !several then path else
+    let stem := if path.endsWith ".vcd" then path.dropRight 4 else path
+    stem ++ "_" ++ t ++ ".vcd"
+
+def cmdSim (tests : List (String × Test)) (args : List String) : IO Nat := do
+  let wanted := opts ["--test"] args
+  let sel := if wanted.isEmpty then tests else tests.filter (fun t => wanted.contains t.1)
+  if sel.isEmpty then
+    IO.eprintln "leeda sim: no tests (a test is `def NAME : Test := Test.build …`)"
+    return 1
+  let mut failed := 0
+  for (n, t) in sel do
+    let errs := problems t.top
+    if !errs.isEmpty then
+      for e in errs do
+        IO.eprintln ("error: " ++ e)
+      failed := failed + 1
+    else
+      let r := t.run
+      if flag ["--trace"] args then
+        for l in r.trace do
+          IO.println l
+      match opt ["--vcd"] args with
+      | some p =>
+        let _ ← writeOut (vcdPath p (sel.length > 1) n) (vcd t.top r.samples)
+      | none => pure ()
+      if r.errors.isEmpty then
+        IO.println ("test " ++ n ++ ": ok (" ++ toString r.cycles ++ " cycles)")
+      else
+        IO.println ("test " ++ n ++ ": FAILED")
+        for e in r.errors do
+          IO.println ("  " ++ e)
+        failed := failed + 1
+  return (if failed == 0 then 0 else 1)
+
+def cmdList (mods : List (String × Module)) (tests : List (String × Test)) : IO Nat := do
+  for (n, m) in mods do
+    IO.println ("module " ++ n ++ " (" ++ toString m.inputs.length ++ " inputs, " ++
+      toString m.outputs.length ++ " outputs, " ++ toString m.regs.length ++ " registers, " ++
+      toString m.wires.length ++ " wires)")
+  for (n, t) in tests do
+    IO.println ("test " ++ n ++ " of " ++ t.top.name)
+  return 0
+
+def cmdCheck (mods : List (String × Module)) : IO Nat := do
+  let errs := mods.foldl (fun (acc : List String) p => acc ++ problems p.2) []
+  for e in errs do
+    IO.eprintln ("error: " ++ e)
+  if errs.isEmpty then
+    IO.println ("ok: " ++ toString mods.length ++ " modules")
+    return 0
+  return 1
+
+def cmdVerilog (mods : List (String × Module)) (tests : List (String × Test)) (args : List String) : IO Nat := do
+  match pickTop mods args with
+  | none =>
+    IO.eprintln "leeda verilog: no module (or no module named by --top)"
+    return 1
+  | some m =>
+    let errs := problems m
+    if !errs.isEmpty then
+      for e in errs do
+        IO.eprintln ("error: " ++ e)
+      return 1
+    let text := Verilog.module m
+    match opt ["-o"] args with
+    | some p => let _ ← writeOut p text
+    | none => IO.print text
+    match opt ["--tb"] args with
+    | some p =>
+      let tn := opt ["--test"] args
+      match tests.find? (fun t => match tn with | some n => t.1 == n | none => t.2.top.name == m.name) with
+      | some t =>
+        let _ ← writeOut p (Verilog.testbench t.2)
+        return 0
+      | none =>
+        IO.eprintln "leeda verilog: no test for --tb"
+        return 1
+    | none => return 0
+
+def usage : String := "usage: leeda <sim|list|check|verilog> [options] FILE.lee"
+
+def main (mods : List (String × Module)) (tests : List (String × Test)) : IO Unit := do
+  let raw ← IO.getArgs
+  let args := if raw.head? == some "--" then raw.drop 1 else raw
+  let cmd := args.headD ""
+  let rest := args.drop 1
+  let code ←
+    if cmd == "sim" then cmdSim tests rest
+    else if cmd == "list" then cmdList mods tests
+    else if cmd == "check" then cmdCheck mods
+    else if cmd == "verilog" then cmdVerilog mods tests rest
+    else do
+      IO.eprintln usage
+      pure 2
+  if code != 0 then IO.exit code
+
+end Leeda.Driver

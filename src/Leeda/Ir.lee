@@ -1,0 +1,232 @@
+/-! Word-level IR: expressions that carry their widths, modules with inputs,
+wires, registers and outputs, and their cycle semantics. Front ends (the DSL
+in `Leeda.Hdl`) build it; the simulator, the Verilog writer and synthesis
+read it. Values are `Nat`s below `2 ^ width`. -/
+
+namespace Leeda
+
+/-- An expression; every node knows its width (`Expr.width`). -/
+inductive Expr where
+  /-- `w`-bit constant `v` (taken modulo `2 ^ w`) -/
+  | const (w : Nat) (v : Nat)
+  /-- an input, wire or register (its current value) of width `w` -/
+  | ref (name : String) (w : Nat)
+  | not (a : Expr)
+  | and (a b : Expr)
+  | or (a b : Expr)
+  | xor (a b : Expr)
+  | add (a b : Expr)
+  | sub (a b : Expr)
+  | mul (a b : Expr)
+  /-- 1 bit: `a = b` -/
+  | eq (a b : Expr)
+  /-- 1 bit: `a < b`, unsigned -/
+  | ult (a b : Expr)
+  /-- 1 bit: `a < b`, two's complement -/
+  | slt (a b : Expr)
+  /-- `s ? a : b` (`s` is 1 bit) -/
+  | mux (s a b : Expr)
+  /-- `{hi, lo}` -/
+  | concat (hi lo : Expr)
+  /-- bits `lo .. lo + w - 1` of `a` -/
+  | slice (a : Expr) (lo w : Nat)
+  /-- shift left by a constant, same width -/
+  | shl (a : Expr) (k : Nat)
+  /-- logical shift right by a constant, same width -/
+  | shr (a : Expr) (k : Nat)
+  /-- 1 bit: or / and / xor of all bits -/
+  | redOr (a : Expr)
+  | redAnd (a : Expr)
+  | redXor (a : Expr)
+  deriving BEq, Repr, Inhabited
+
+def Expr.width : Expr → Nat
+  | .const w _ => w
+  | .ref _ w => w
+  | .not a => a.width
+  | .and a _ => a.width
+  | .or a _ => a.width
+  | .xor a _ => a.width
+  | .add a _ => a.width
+  | .sub a _ => a.width
+  | .mul a _ => a.width
+  | .eq _ _ => 1
+  | .ult _ _ => 1
+  | .slt _ _ => 1
+  | .mux _ a _ => a.width
+  | .concat h l => h.width + l.width
+  | .slice _ _ w => w
+  | .shl a _ => a.width
+  | .shr a _ => a.width
+  | .redOr _ => 1
+  | .redAnd _ => 1
+  | .redXor _ => 1
+
+/-- `x mod 2 ^ w` -/
+def trunc (w x : Nat) : Nat := x % 2 ^ w
+
+/-- Bit `i` of `x`. -/
+def bitOf (x i : Nat) : Bool := (x / 2 ^ i) % 2 == 1
+
+/-- The signed value's sign: bit `w - 1`. -/
+def sltNat (w a b : Nat) : Bool :=
+  let h := 2 ^ (w - 1)
+  -- flip the sign bits, then compare unsigned
+  (a + h) % 2 ^ w < (b + h) % 2 ^ w
+
+/-- Population count parity. -/
+def parity : Nat → Nat → Bool
+  | 0, _ => false
+  | n + 1, x => (x % 2 == 1) != parity n (x / 2)
+
+def b2n (b : Bool) : Nat := if b then 1 else 0
+
+/-- The value of `e` when the names have the values `look` gives. -/
+def Expr.eval (look : String → Nat) : Expr → Nat
+  | .const w v => trunc w v
+  | .ref n w => trunc w (look n)
+  | .not a => 2 ^ a.width - 1 - a.eval look
+  | .and a b => Nat.land (a.eval look) (b.eval look)
+  | .or a b => Nat.lor (a.eval look) (b.eval look)
+  | .xor a b => Nat.xor (a.eval look) (b.eval look)
+  | .add a b => trunc a.width (a.eval look + b.eval look)
+  | .sub a b => trunc a.width (a.eval look + 2 ^ a.width - b.eval look)
+  | .mul a b => trunc a.width (a.eval look * b.eval look)
+  | .eq a b => b2n (a.eval look == b.eval look)
+  | .ult a b => b2n (a.eval look < b.eval look)
+  | .slt a b => b2n (sltNat a.width (a.eval look) (b.eval look))
+  | .mux s a b => if s.eval look == 0 then b.eval look else a.eval look
+  | .concat h l => h.eval look * 2 ^ l.width + l.eval look
+  | .slice a lo w => trunc w (a.eval look / 2 ^ lo)
+  | .shl a k => trunc a.width (a.eval look * 2 ^ k)
+  | .shr a k => a.eval look / 2 ^ k
+  | .redOr a => b2n (a.eval look != 0)
+  | .redAnd a => b2n (a.eval look == 2 ^ a.width - 1)
+  | .redXor a => b2n (parity a.width (a.eval look))
+
+/-- The names an expression reads. -/
+def Expr.refs : Expr → List String
+  | .const _ _ => []
+  | .ref n _ => [n]
+  | .not a => a.refs
+  | .and a b => a.refs ++ b.refs
+  | .or a b => a.refs ++ b.refs
+  | .xor a b => a.refs ++ b.refs
+  | .add a b => a.refs ++ b.refs
+  | .sub a b => a.refs ++ b.refs
+  | .mul a b => a.refs ++ b.refs
+  | .eq a b => a.refs ++ b.refs
+  | .ult a b => a.refs ++ b.refs
+  | .slt a b => a.refs ++ b.refs
+  | .mux s a b => s.refs ++ a.refs ++ b.refs
+  | .concat h l => h.refs ++ l.refs
+  | .slice a _ _ => a.refs
+  | .shl a _ => a.refs
+  | .shr a _ => a.refs
+  | .redOr a => a.refs
+  | .redAnd a => a.refs
+  | .redXor a => a.refs
+
+/-- A port or a named wire. -/
+structure Port where
+  name : String
+  width : Nat
+  deriving BEq, Repr, Inhabited
+
+/-- A register: width, value after reset, and next value. -/
+structure Reg where
+  name : String
+  width : Nat
+  init : Nat
+  next : Expr
+  deriving BEq, Repr, Inhabited
+
+/-- A synchronous module with an implicit clock and a synchronous reset to
+the registers' initial values. `wires` are in definition order: a wire reads
+only inputs, registers and earlier wires. -/
+structure Module where
+  name : String
+  inputs : List Port
+  wires : List (String × Expr)
+  regs : List Reg
+  outputs : List (String × Expr)
+  deriving Repr, Inhabited
+
+/-- Names to values, as an association list (latest first). -/
+abbrev Env := List (String × Nat)
+
+def Env.get (env : Env) (n : String) : Nat :=
+  match env.find? (fun p => p.1 == n) with
+  | some p => p.2
+  | none => 0
+
+/-- The wires' values, added in order to `env` (inputs and registers). -/
+def Module.evalWires (wires : List (String × Expr)) (env : Env) : Env :=
+  wires.foldl (fun e w => (w.1, w.2.eval e.get) :: e) env
+
+/-- The register values after reset. -/
+def Module.initState (m : Module) : Env :=
+  m.regs.map (fun r => (r.name, trunc r.width r.init))
+
+/-- One clock cycle: inputs and register values in, outputs and the next
+register values out. The semantics every tool must agree with. -/
+def Module.step (m : Module) (inputs state : Env) : Env × Env :=
+  let env := Module.evalWires m.wires (inputs ++ state)
+  let outs := m.outputs.map (fun o => (o.1, o.2.eval env.get))
+  let next := m.regs.map (fun r => (r.name, trunc r.width (r.next.eval env.get)))
+  (outs, next)
+
+-- ---- checks ----
+
+def widthOf (ports : List Port) (n : String) : Option Nat :=
+  (ports.find? (fun p => p.name == n)).map (fun p => p.width)
+
+def sameW (a b : Expr) : List String :=
+  if a.width == b.width then [] else
+    ["operands of widths " ++ toString a.width ++ " and " ++ toString b.width]
+
+/-- Width errors and references to unknown or later names, as messages. -/
+def Expr.check (known : List Port) : Expr → List String
+  | .const _ _ => []
+  | .ref n w =>
+    match widthOf known n with
+    | some w' => if w == w' then [] else ["`" ++ n ++ "` has width " ++ toString w' ++ ", used as " ++ toString w]
+    | none => ["`" ++ n ++ "` is not defined before its use"]
+  | .not a => a.check known
+  | .and a b => sameW a b ++ a.check known ++ b.check known
+  | .or a b => sameW a b ++ a.check known ++ b.check known
+  | .xor a b => sameW a b ++ a.check known ++ b.check known
+  | .add a b => sameW a b ++ a.check known ++ b.check known
+  | .sub a b => sameW a b ++ a.check known ++ b.check known
+  | .mul a b => sameW a b ++ a.check known ++ b.check known
+  | .eq a b => sameW a b ++ a.check known ++ b.check known
+  | .ult a b => sameW a b ++ a.check known ++ b.check known
+  | .slt a b => sameW a b ++ a.check known ++ b.check known
+  | .mux s a b => (if s.width == 1 then [] else ["mux select has width " ++ toString s.width]) ++
+      s.check known ++ sameW a b ++ a.check known ++ b.check known
+  | .concat h l => h.check known ++ l.check known
+  | .slice a lo w => (if lo + w ≤ a.width then [] else ["slice beyond the width"]) ++ a.check known
+  | .shl a _ => a.check known
+  | .shr a _ => a.check known
+  | .redOr a => a.check known
+  | .redAnd a => a.check known
+  | .redXor a => a.check known
+
+/-- Every problem of a module: widths, names used before they are defined,
+duplicate names. Empty means well formed. -/
+def Module.problems (m : Module) : List String :=
+  let base := m.inputs ++ m.regs.map (fun r => ({ name := r.name, width := r.width } : Port))
+  let r := m.wires.foldl (fun (acc : List Port × List String) w =>
+      (acc.1 ++ [{ name := w.1, width := w.2.width }], acc.2 ++ Expr.check acc.1 w.2))
+    (base, [])
+  let known := r.1
+  let names := known.map (fun p => p.name)
+  let dups := names.filter (fun n => (names.filter (fun k => k == n)).length > 1)
+  let regErrs := m.regs.foldl (fun (acc : List String) (reg : Reg) => acc ++
+    (if reg.next.width == reg.width then [] else
+      ["register `" ++ reg.name ++ "` of width " ++ toString reg.width ++ " gets a value of width " ++
+        toString reg.next.width]) ++ Expr.check known reg.next) ([] : List String)
+  let outErrs := m.outputs.foldl (fun (acc : List String) (o : String × Expr) => acc ++ Expr.check known o.2) ([] : List String)
+  r.2 ++ regErrs ++ outErrs ++ (dups.eraseDups.map (fun n => "`" ++ n ++ "` is defined twice"))
+
+end Leeda

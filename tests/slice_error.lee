@@ -1,0 +1,8 @@
+-- error: cannot prove the precondition
+-- A slice outside the signal is refused when the design is checked.
+import Leeda
+open Leeda
+
+def m : Module := Module.build "m" do
+  let a ← input "a" 4
+  output "y" (Sig.slice a 2 4)
