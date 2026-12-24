@@ -84,7 +84,8 @@ leeda/
 | 版本 | 內容 | 狀態 |
 |---|---|---|
 | v0.7 | `Leeda.Ice40`：4 輸入 LUT 對映（每個節點列舉至多 10 個 ≤4 葉的 cut，取深度最小者，從輸出與 DFF 輸入覆蓋；INIT 由錐體在 16 種輸入上求值），輸出 `SB_LUT4`/`SB_DFF` 的 JSON；`leeda fpga`（`-o`、`--asc`、`--bin`、`--pcf`、`--device`、`--package`、`--seed`）呼叫 nextpnr-ice40 與 icepack，印出使用率與最高頻率；`leeda gatesim ice40`（LUT 由 INIT 還原成多工樹再模擬）；`leeda equiv --arch ice40`（yosys 以 SB_LUT4/SB_DFF 模型證明對映後的網表等於 RTL）。counter：22 LUT、約 99 MHz（UP5K）| ✅ |
-| v0.8 | FPGA 品質：LUT 數目前是 yosys `synth_ice40` 的 1.2–2.6 倍（counter 22 對 12+6 carry，fifo 115 對 44）。改進：致能／同步重置正反器（`SB_DFFE`、`SB_DFFSR`、`SB_DFFSS`、`SB_DFFESR`…）吸收保持多工與重置邏輯；面積導向的 cut 選擇（area flow、多次精煉）；加法器用 `SB_CARRY` 進位鏈 | ⬜ |
+| v0.8 | FPGA 品質：正反器分類成 `SB_DFF`/`SB_DFFE`/`SB_DFFSR`/`SB_DFFSS`/`SB_DFFESR`/`SB_DFFESS`，吸收保持多工與同步重置邏輯（`SB_DFFESR` 只在致能時重置，所以致能改成 `e ∨ rst`，每個暫存器共用一個 LUT）；cut 選擇加上 area flow（`--area`；預設深度優先、面積次之）；equiv 的 iCE40 元件模型照 Lattice 語意。LUT 數（leeda / yosys `synth_ice40`）：counter 14 / 12+6 carry、fifo 45 / 44+1、alu 82 / 77+15、gcd 116 / 92+16、mac 222 / 191+11、shifter 85 / 82 | ✅ |
+| v0.9 | `SB_CARRY` 進位鏈：合成時記下 `Gates.addc` 的加法器，對映時每位元一個 LUT（I3 接進位）加一個 `SB_CARRY`；縮短 gcd、mac 的 LUT 深度（目前 18、19） | ⬜ |
 | v0.9 | 區塊 RAM（`SB_RAM40_4K`）：DSL 的 `mem` 對映到 BRAM；IO（`SB_IO`）、時脈 | ⬜ |
 | v0.10 | iCEBreaker 範例（blinky、UART），時序報告；自己的佈局繞線（仿 rueda 的退火 + PathFinder）是長期項目 | ⬜ |
 

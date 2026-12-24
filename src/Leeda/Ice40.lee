@@ -46,31 +46,53 @@ structure Cuts where
   cuts : Array (List (List Nat))
   /-- per node: the depth of its best cut (0 for leaves) -/
   depth : Array Nat
+  /-- per node: the area flow of its best cut, in thousandths of a LUT -/
+  flow : Array Nat
 
 def cutDepth (depth : Array Nat) (c : List Nat) : Nat :=
   c.foldl (fun m l => Nat.max m (depth.getD l 0)) 0 + 1
 
-/-- Insertion by (depth, size), keeping at most `cutLimit`. -/
-def insertCut (depth : Array Nat) (c : List Nat) : List (List Nat) → List (List Nat)
+/-- One LUT plus each leaf's area flow shared among the leaf's fanouts. -/
+def cutFlow (flow : Array Nat) (fanout : Array Nat) (c : List Nat) : Nat :=
+  c.foldl (fun a l => a + flow.getD l 0 / Nat.max 1 (fanout.getD l 1)) 1000
+
+/-- A cut's sort key: (area flow, depth, size), or (depth, area flow, size) with `byDepth`. -/
+def cutKey (byDepth : Bool) (cs : Cuts) (fanout : Array Nat) (c : List Nat) : Nat × Nat × Nat :=
+  let d := cutDepth cs.depth c
+  let f := cutFlow cs.flow fanout c
+  if byDepth then (d, f, c.length) else (f, d, c.length)
+
+def keyLt (a b : Nat × Nat × Nat) : Bool :=
+  a.1 < b.1 || (a.1 == b.1 && (a.2.1 < b.2.1 || (a.2.1 == b.2.1 && a.2.2 < b.2.2)))
+
+/-- Inserts a cut in key order, keeping at most `cutLimit`. -/
+def insertCut (key : List Nat → Nat × Nat × Nat) (c : List Nat) : List (List Nat) → List (List Nat)
   | [] => [c]
   | d :: ds =>
-    let kc := (cutDepth depth c, c.length)
-    let kd := (cutDepth depth d, d.length)
     if c == d then d :: ds
-    else if kc.1 < kd.1 || (kc.1 == kd.1 && kc.2 < kd.2) then c :: d :: ds
-    else d :: insertCut depth c ds
+    else if keyLt (key c) (key d) then c :: d :: ds
+    else d :: insertCut key c ds
 
-def enumerate (n : Netlist) : Cuts :=
+/-- How many gates (and roots) read each node. -/
+def fanouts (n : Netlist) (roots : List Nat) : Array Nat :=
+  let a0 := Array.mkArray n.nodes.size 0
+  let bump := fun (a : Array Nat) (i : Nat) => a.set! i (a.getD i 0 + 1)
+  let a1 := n.nodes.foldl (fun (a : Array Nat) x => (fanins x).foldl bump a) a0
+  roots.foldl bump a1
+
+def enumerate (n : Netlist) (fanout : Array Nat) (byDepth : Bool) : Cuts :=
   n.nodes.foldl (fun (acc : Cuts) x =>
     let i := acc.cuts.size
     let fs := fanins x
-    if fs.isEmpty then { cuts := acc.cuts.push [[i]], depth := acc.depth.push 0 } else
+    if fs.isEmpty then { cuts := acc.cuts.push [[i]], depth := acc.depth.push 0, flow := acc.flow.push 0 } else
     let fanCuts : List (List (List Nat)) := fs.map (fun (f : Nat) => if f < 2 then ([[]] : List (List Nat)) else [f] :: acc.cuts.getD f [])
     let cands := merge fanCuts
-    let sorted := (cands.foldl (fun l c => insertCut acc.depth c l) []).take cutLimit
+    let key := cutKey byDepth acc fanout
+    let sorted := (cands.foldl (fun l c => insertCut key c l) []).take cutLimit
     let best := sorted.headD []
-    { cuts := acc.cuts.push sorted, depth := acc.depth.push (cutDepth acc.depth best) })
-    { cuts := Array.empty, depth := Array.empty }
+    { cuts := acc.cuts.push sorted, depth := acc.depth.push (cutDepth acc.depth best),
+      flow := acc.flow.push (cutFlow acc.flow fanout best) })
+    { cuts := Array.empty, depth := Array.empty, flow := Array.empty }
 
 /-- The value of node `i` when the leaves have the values `leafVal` gives. -/
 partial def coneEval (n : Netlist) (leafVal : Nat → Option Bool) (i : Nat) : Bool :=
@@ -96,16 +118,67 @@ def lutInit (n : Netlist) (i : Nat) (leaves : List Nat) : Nat :=
       | none => none
     if coneEval n lv i then acc + 2 ^ idx else acc) 0
 
+/-- An iCE40 flip-flop: `SB_DFF`, with an enable (`E`) and a synchronous
+reset to 0 (`R`) or set to 1 (`S`) from the module's `rst`. -/
+structure Ff where
+  q : Nat
+  d : Nat
+  en : Option Nat
+  /-- `some false`: reset to 0 (`R`), `some true`: set to 1 (`S`) -/
+  rs : Option Bool
+  rst : Nat
+
+def Ff.cell (f : Ff) : String :=
+  "SB_DFF" ++ (if f.en.isSome then "E" else "") ++
+    (match f.rs with
+     | some false => "SR"
+     | some true => "SS"
+     | none => "")
+
 structure Lut where
   out : Nat
   ins : List Nat
   init : Nat
 
-/-- The mapped design: LUTs, and the netlist's inputs, outputs and flip-flops. -/
+/-- The mapped design: LUTs, flip-flops, and the netlist's inputs and outputs. -/
 structure Mapped where
   net : Netlist
   luts : List Lut
+  ffs : List Ff
   depth : Nat
+
+/-- The reset node `rst`'s id. -/
+def rstId (n : Netlist) : Nat :=
+  ((n.inputs.find? (fun p => p.1 == "rst")).map (fun p => p.2.headD 0)).getD 0
+
+def isNotOf (r x : Nat) (n : Netlist) : Bool :=
+  match n.node x with
+  | .not a => a == r
+  | _ => false
+
+/-- `¬rst ∧ x` is a reset to 0 of `x`, `rst ∨ x` a set to 1. -/
+def splitRs (r d : Nat) (n : Netlist) : Option Bool × Nat :=
+  match n.node d with
+  | .and a b => if isNotOf r a n then (some false, b) else if isNotOf r b n then (some false, a) else (none, d)
+  | .or a b => if a == r then (some true, b) else if b == r then (some true, a) else (none, d)
+  | _ => (none, d)
+
+/-- Splits a flip-flop's input into reset / set, enable and data: synthesis
+makes `rst ? init : next`, i.e. `¬rst ∧ next` or `rst ∨ next`, and a register
+that keeps its value has `next = e ? v : q`. With both an enable and a reset
+the cell's enable must also be on during reset (`SB_DFFESR` resets only when
+enabled), so it becomes `e ∨ rst`, a node added to the netlist. -/
+def classify (r : Nat) (q d : Nat) (n : Netlist) : Ff × Netlist :=
+  let p := splitRs r d n
+  let rs := p.1
+  let d1 := p.2
+  match n.node d1 with
+  | .mux e v q' =>
+    if q' != q then ({ q := q, d := d1, en := none, rs := rs, rst := r }, n) else
+    if rs.isNone then ({ q := q, d := v, en := some e, rs := none, rst := r }, n) else
+    let eo := n.mkOr e r
+    ({ q := q, d := v, en := some eo.1, rs := rs, rst := r }, eo.2)
+  | _ => ({ q := q, d := d1, en := none, rs := rs, rst := r }, n)
 
 /-- Covers the netlist: LUTs for the gates the outputs and flip-flops need. -/
 partial def cover (n : Netlist) (cs : Cuts) : List Nat → HashMap Nat Bool → List Lut → List Lut
@@ -115,23 +188,32 @@ partial def cover (n : Netlist) (cs : Cuts) : List Nat → HashMap Nat Bool → 
     let leaves := (cs.cuts.getD i []).headD []
     cover n cs (leaves ++ rest) (seen.insert i true) ({ out := i, ins := leaves, init := lutInit n i leaves } :: acc)
 
-def map (n : Netlist) : Mapped :=
-  let cs := enumerate n
+def addFf (r q d : Nat) (acc : List Ff × Netlist) : List Ff × Netlist :=
+  let c := classify r q d acc.2
+  (acc.1 ++ [c.1], c.2)
+
+/-- Maps the netlist; `byDepth`: least LUT depth first, else least area. -/
+def mapWith (byDepth : Bool) (n0 : Netlist) : Mapped :=
+  let live := n0.live
+  let r := rstId n0
+  let ffr := (List.range n0.nodes.size).foldl (fun (acc : List Ff × Netlist) i =>
+    match n0.node i with
+    | .dff _ _ _ d => if live.contains i then addFf r i d acc else acc
+    | _ => acc) ([], n0)
+  let ffs := ffr.1
+  let n := ffr.2
   let roots := n.outputs.foldl (fun (acc : List Nat) o => acc ++ o.2) [] ++
-    (List.range n.nodes.size).filterMap (fun i =>
-      match n.node i with
-      | .dff _ _ _ d => if n.live.contains i then some d else none
-      | _ => none)
+    ffs.foldl (fun (acc : List Nat) f => acc ++ [f.d] ++ (match f.en with
+      | some e => [e]
+      | none => [])) []
+  let cs := enumerate n (fanouts n roots) byDepth
   let luts := cover n cs roots HashMap.empty []
   let depth := luts.foldl (fun m l => Nat.max m (cs.depth.getD l.out 0)) 0
-  { net := n, luts := luts.reverse, depth := depth }
+  { net := n, luts := luts.reverse, ffs := ffs, depth := depth }
 
-def Mapped.dffs (m : Mapped) : List (Nat × Nat) :=
-  let live := m.net.live
-  (List.range m.net.nodes.size).filterMap (fun i =>
-    match m.net.node i with
-    | .dff _ _ _ d => if live.contains i then some (i, d) else none
-    | _ => none)
+def map (n : Netlist) : Mapped := mapWith true n
+
+def Mapped.dffs (m : Mapped) : List Ff := m.ffs
 
 -- ---- back to gates (for gatesim ice40) ----
 
@@ -161,13 +243,21 @@ def Mapped.toNetlist (m : Mapped) : Netlist :=
       let g := lutGates ins l.init acc.1
       (g.2, acc.2.insert l.out g.1)) (base, HashMap.empty)
   let ren := fun (x : Nat) => r.2.getD x x
-  let n1 := r.1
-  let nodes := (List.range n1.nodes.size).foldl (fun (arr : Array Node) i =>
-    match n1.node i with
-    | .dff nm b ini d => arr.set! i (.dff nm b ini (ren d))
-    | _ => arr) n1.nodes
-  { n1 with nodes := nodes, outputs := n1.outputs.map (fun o => (o.1, o.2.map ren)),
-    names := n1.names.map (fun o => (o.1, o.2.map ren)) }
+  -- each flip-flop's input as the cell computes it (Lattice semantics)
+  let n2 := m.ffs.foldl (fun (nl : Netlist) f =>
+      let dv := ren f.d
+      let withRs := match f.rs with
+        | some false => let nr := nl.mkNot f.rst; nr.2.mkAnd nr.1 dv
+        | some true => nl.mkOr f.rst dv
+        | none => (dv, nl)
+      let withE := match f.en with
+        | some e => withRs.2.mkMux (ren e) withRs.1 f.q
+        | none => withRs
+      match withE.2.node f.q with
+      | .dff nm b ini _ => { withE.2 with nodes := withE.2.nodes.set! f.q (.dff nm b ini withE.1) }
+      | _ => withE.2) r.1
+  { n2 with outputs := n2.outputs.map (fun o => (o.1, o.2.map ren)),
+    names := n2.names.map (fun o => (o.1, o.2.map ren)) }
 
 -- ---- JSON for nextpnr-ice40 ----
 
@@ -182,12 +272,21 @@ def lutJ (l : Lut) : String :=
   "          \"connections\": {" ++ ", ".intercalate ((List.enum ins).map (fun p =>
     "\"I" ++ toString p.1 ++ "\": " ++ Yosys.bitsJ [p.2])) ++ ", \"O\": " ++ Yosys.bitsJ [l.out] ++ "}\n        }"
 
-def dffJ (clk q d : Nat) : String :=
-  "        " ++ Yosys.jstr ("ff" ++ toString q) ++ ": {\n          \"hide_name\": 0,\n          \"type\": \"SB_DFF\",\n" ++
-  "          \"parameters\": {},\n          \"attributes\": {},\n" ++
-  "          \"port_directions\": {\"C\": \"input\", \"D\": \"input\", \"Q\": \"output\"},\n" ++
-  "          \"connections\": {\"C\": " ++ Yosys.bitsJ [clk] ++ ", \"D\": " ++ Yosys.bitsJ [d] ++ ", \"Q\": " ++
-    Yosys.bitsJ [q] ++ "}\n        }"
+def dffJ (clk : Nat) (f : Ff) : String :=
+  let pins : List (String × Bool × Nat) := [("C", false, clk)] ++
+    (match f.en with
+     | some e => [("E", false, e)]
+     | none => []) ++
+    (match f.rs with
+     | some false => [("R", false, f.rst)]
+     | some true => [("S", false, f.rst)]
+     | none => []) ++ [("D", false, f.d), ("Q", true, f.q)]
+  "        " ++ Yosys.jstr ("ff" ++ toString f.q) ++ ": {\n          \"hide_name\": 0,\n          \"type\": " ++
+  Yosys.jstr f.cell ++ ",\n          \"parameters\": {},\n          \"attributes\": {},\n" ++
+  "          \"port_directions\": {" ++ ", ".intercalate (pins.map (fun p => Yosys.jstr p.1 ++ ": " ++
+    (if p.2.1 then "\"output\"" else "\"input\""))) ++ "},\n" ++
+  "          \"connections\": {" ++ ", ".intercalate (pins.map (fun p => Yosys.jstr p.1 ++ ": " ++ Yosys.bitsJ [p.2.2])) ++
+  "}\n        }"
 
 /-- The mapped design as yosys JSON with iCE40 cells. -/
 def Mapped.json (m : Mapped) : String :=
@@ -195,9 +294,9 @@ def Mapped.json (m : Mapped) : String :=
   let clk := n.nodes.size
   let ports := [Yosys.portJ "clk" "input" [clk]] ++ n.inputs.map (fun p => Yosys.portJ p.1 "input" p.2) ++
     n.outputs.map (fun p => Yosys.portJ p.1 "output" p.2)
-  let cells := m.luts.map lutJ ++ m.dffs.map (fun p => dffJ clk p.1 p.2)
+  let cells := m.luts.map lutJ ++ m.ffs.map (dffJ clk)
   -- registers keep their names (yosys pairs them with the RTL's in `equiv_make`)
-  let ffIds := m.dffs.map (fun p => p.1)
+  let ffIds := m.ffs.map (fun f => f.q)
   let portNames := ["clk"] ++ n.inputs.map (fun p => p.1) ++ n.outputs.map (fun p => p.1)
   let regNets := n.names.filter (fun p => !portNames.contains p.1 && !p.2.isEmpty &&
     p.2.all (fun b => ffIds.contains b))
