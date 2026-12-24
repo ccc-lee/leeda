@@ -1,0 +1,209 @@
+import Leeda.Asic
+
+/-!
+Static timing analysis of a standard-cell mapping, from the Liberty file's
+NLDM tables.
+
+Each net's load is the sum of the input-pin capacitances it drives (plus a
+fixed load on output ports). Arrival times and slews flow forward through
+the instances in topological order: an arc's delay and output slew are read
+from its `cell_rise` / `cell_fall` and `rise_transition` / `fall_transition`
+tables at (input slew, output load), by bilinear interpolation (linear
+extrapolation outside the table). Rise and fall are not told apart: each arc
+takes the worse of the two, so the result is an upper bound of the path delay
+(within the model's accuracy; no wires, ideal clock).
+
+Paths start at the inputs (arrival 0) and at the flip-flops' outputs (the
+`rising_edge` arc CLK → Q) and end at the outputs and at the flip-flops' data
+pins, whose `setup_rising` constraint adds to the path. The longest path sets
+the clock period.
+-/
+
+namespace Leeda.Sta
+
+
+/-- The index interval of `x` in `xs`, and the fraction of `x` in it. -/
+def locate (xs : List Float) (x : Float) : Nat × Float :=
+  let n := xs.length
+  if n < 2 then (0, 0.0) else
+  -- the last i with xs[i] ≤ x, clamped to 0 … n − 2 (extrapolates outside)
+  let i := ((List.range (n - 1)).filter (fun j => (xs.getD j 0.0).le x)).getLast?.getD 0
+  let a := xs.getD i 0.0
+  let b := xs.getD (i + 1) 0.0
+  let w := b.sub a
+  (i, if w.le 0.0 then 0.0 else (x.sub a).div w)
+
+def lerp (a b t : Float) : Float := a.add ((b.sub a).mul t)
+
+/-- The table's value at (`x`, `y`): `x` on `index_1`, `y` on `index_2`. -/
+def tableAt (t : Liberty.Table) (x y : Float) : Float :=
+  let cols := if t.idx2.isEmpty then 1 else t.idx2.length
+  let v := fun (i j : Nat) => t.vals.getD (i * cols + j) 0.0
+  let (i, ti) := locate t.idx1 x
+  if t.idx2.length < 2 then
+    if t.idx1.length < 2 then v 0 0 else lerp (v i 0) (v (i + 1) 0) ti
+  else
+    let (j, tj) := locate t.idx2 y
+    if t.idx1.length < 2 then lerp (v 0 j) (v 0 (j + 1)) tj else
+    lerp (lerp (v i j) (v i (j + 1)) tj) (lerp (v (i + 1) j) (v (i + 1) (j + 1)) tj) ti
+
+def tabAt (t : Option Liberty.Table) (x y : Float) : Float :=
+  match t with
+  | some tt => tableAt tt x y
+  | none => 0.0
+
+def fmax (a b : Float) : Float := if a.lt b then b else a
+
+/-- Delay and output slew of `arc` at input slew `s` and load `c`. -/
+def arcTiming (a : Liberty.Arc) (s c : Float) : Float × Float :=
+  (fmax (tabAt a.cellRise s c) (tabAt a.cellFall s c), fmax (tabAt a.riseTr s c) (tabAt a.fallTr s c))
+
+def findArc (cell : Liberty.Cell) (related : String) (kind : String) : Option Liberty.Arc :=
+  cell.arcs.find? (fun a => a.related == related && (kind.isEmpty || a.kind == kind) &&
+    (kind.isEmpty == (a.pin == cell.output) || !kind.isEmpty))
+
+def pinCap (cell : Liberty.Cell) (pin : String) : Float :=
+  ((cell.caps.find? (fun p => p.1 == pin)).map (fun p => p.2)).getD 0.0
+
+/-- Where a net's latest signal came from. -/
+structure Step where
+  arrival : Float
+  slew : Float
+  /-- the instance (cell name) that drives the net, and the net it came through -/
+  cell : String
+  pred : Option Asic.Sig
+  deriving Inhabited
+
+/-- A path through its nets: (net, cell driving it, arrival). -/
+structure Path where
+  delay : Float
+  endpoint : String
+  steps : List (String × String × Float)
+
+structure Report where
+  /-- the longest register-to-register / input-to-register path, setup included -/
+  period : Float
+  /-- the longest path to an output -/
+  outDelay : Float
+  worst : Path
+  ffs : Nat
+
+def inputSlew : Float := 0.01
+def outputLoad : Float := 0.0017
+
+def sigName (x : Asic.Sig) : String := "n" ++ toString x.1 ++ (if x.2 then "_n" else "")
+
+/-- The loads of every net: pin capacitances of what it drives. -/
+def loads (m : Asic.Mapped) : HashMap Nat Float :=
+  let add := fun (h : HashMap Nat Float) (s : Asic.Sig) (c : Float) => h.insert (Asic.sigKey s) ((h.getD (Asic.sigKey s) 0.0).add c)
+  let h1 := m.insts.foldl (fun h x =>
+    (x.cell.inputs.zip x.ins).foldl (fun h2 p => add h2 p.2 (pinCap x.cell p.1)) h) HashMap.empty
+  let dcap := pinCap m.ffCell "D"
+  let h2 := m.ffs.foldl (fun h f => add h (f.2, false) dcap) h1
+  m.net.outputs.foldl (fun h o => o.2.foldl (fun h3 b => add h3 (b, false) outputLoad) h) h2
+
+/-- Arrival times of every net. -/
+def arrivals (m : Asic.Mapped) : HashMap Nat Step :=
+  let ld := loads m
+  let load := fun (s : Asic.Sig) => ld.getD (Asic.sigKey s) 0.0
+  let clkQ := (m.ffCell.arcs.find? (fun a => a.kind == "rising_edge")).getD (Liberty.emptyArc "Q")
+  let start := m.ffs.foldl (fun (h : HashMap Nat Step) f =>
+      let (d, s) := arcTiming clkQ inputSlew (load (f.1, false))
+      h.insert (Asic.sigKey (f.1, false)) { arrival := d, slew := s, cell := m.ffCell.name, pred := none }) HashMap.empty
+  let sorted := m.insts.mergeSort (fun a b => Asic.instOrder a ≤ Asic.instOrder b)
+  sorted.foldl (fun (h : HashMap Nat Step) x =>
+    let c := load x.out
+    let best := (x.cell.inputs.zip x.ins).foldl (fun (acc : Step) p =>
+      let src := h.getD (Asic.sigKey p.2) { arrival := 0.0, slew := inputSlew, cell := "", pred := none }
+      let arc := (x.cell.arcs.find? (fun a => a.related == p.1 && a.pin == x.cell.output)).getD (Liberty.emptyArc "")
+      let (d, s) := arcTiming arc src.slew c
+      let t := src.arrival.add d
+      if acc.arrival.lt t || acc.cell.isEmpty then { arrival := t, slew := fmax s acc.slew, cell := x.cell.name, pred := some p.2 }
+      else { acc with slew := fmax s acc.slew }) { arrival := 0.0, slew := inputSlew, cell := "", pred := none }
+    h.insert (Asic.sigKey x.out) best) start
+
+/-- The nets of the path that ends at `s`, from its start. -/
+partial def trace (h : HashMap Nat Step) (s : Asic.Sig) (acc : List (String × String × Float)) : List (String × String × Float) :=
+  match h.get? (Asic.sigKey s) with
+  | none => (sigName s, "input", 0.0) :: acc
+  | some st =>
+    let here := (sigName s, st.cell, st.arrival) :: acc
+    match st.pred with
+    | some p => trace h p here
+    | none => here
+
+def arrivalOf (h : HashMap Nat Step) (s : Asic.Sig) : Float :=
+  match h.get? (Asic.sigKey s) with
+  | some st => st.arrival
+  | none => 0.0
+
+def slewOf (h : HashMap Nat Step) (s : Asic.Sig) : Float :=
+  match h.get? (Asic.sigKey s) with
+  | some st => st.slew
+  | none => inputSlew
+
+/-- The flip-flop's setup time for a data slew `s`. -/
+def setupOf (ff : Liberty.Cell) (s : Float) : Float :=
+  match ff.arcs.find? (fun a => a.kind == "setup_rising") with
+  | some a => fmax (tabAt a.riseC s inputSlew) (tabAt a.fallC s inputSlew)
+  | none => 0.0
+
+/-- `name[i]` of the bit `q` among the named signals. -/
+def bitName (names : List (String × List Nat)) (q : Nat) : String :=
+  match names.find? (fun p => p.2.contains q) with
+  | some p => if p.2.length == 1 then p.1 else p.1 ++ "[" ++ toString (((List.enum p.2).find? (fun e => e.2 == q)).map (fun e => e.1) |>.getD 0) ++ "]"
+  | none => "n" ++ toString q
+
+/-- `x` with `d` decimals. -/
+def fixed (x : Float) (d : Nat) : String :=
+  let scale := (10 : Nat) ^ d
+  let n := (x.mul (Float.ofNat scale)).round.toNat
+  let ip := toString (n / scale)
+  let fp := toString (n % scale)
+  ip ++ "." ++ String.replicate (d - fp.length) '0' ++ fp
+
+/-- Path steps with registers and inputs under their own names. -/
+def named (m : Asic.Mapped) (steps : List (String × String × Float)) : List (String × String × Float) :=
+  let bits := (m.ffs.map (fun f => f.1)) ++ m.net.inputs.foldl (fun acc p => acc ++ p.2) []
+  steps.map (fun st =>
+    match bits.find? (fun b => st.1 == "n" ++ toString b) with
+    | some b => (bitName (m.net.names ++ m.net.inputs) b, st.2)
+    | none => st)
+
+def noPath : Path := { delay := 0.0, endpoint := "", steps := [] }
+
+def toRegs (m : Asic.Mapped) (h : HashMap Nat Step) : Path :=
+  m.ffs.foldl (fun (best : Path) f =>
+    let d : Asic.Sig := (f.2, false)
+    let su := setupOf m.ffCell (slewOf h d)
+    let t := (arrivalOf h d).add su
+    if best.delay.lt t then
+      { delay := t, endpoint := bitName m.net.names f.1 ++ " (D pin, setup " ++ fixed su 3 ++ " ns)", steps := named m (trace h d []) }
+    else best) noPath
+
+def toOuts (m : Asic.Mapped) (h : HashMap Nat Step) : Path :=
+  let bits : List (String × Nat) := m.net.outputs.foldl (fun acc o =>
+    acc ++ (List.enum o.2).map (fun q => (if o.2.length == 1 then o.1 else o.1 ++ "[" ++ toString q.1 ++ "]", q.2))) []
+  bits.foldl (fun (best : Path) b =>
+    let t := arrivalOf h (b.2, false)
+    if best.delay.lt t then { delay := t, endpoint := b.1, steps := named m (trace h (b.2, false) []) } else best) noPath
+
+def analyze (m : Asic.Mapped) : Report :=
+  let h := arrivals m
+  let r := toRegs m h
+  let o := toOuts m h
+  { period := r.delay, outDelay := o.delay, worst := if o.delay.lt r.delay then r else o, ffs := m.ffs.length }
+
+def Report.text (r : Report) (name : String) : String :=
+  let head :=
+    if r.ffs == 0 then
+      "module " ++ name ++ ": combinational, inputs to outputs " ++ fixed r.outDelay 3 ++ " ns\n"
+    else
+      "module " ++ name ++ ": clock period " ++ fixed r.period 3 ++ " ns, fmax " ++
+        fixed ((Float.ofNat 1000).div r.period) 1 ++ " MHz (paths into registers, setup included); outputs settle " ++
+        fixed r.outDelay 3 ++ " ns after the clock edge or the inputs\n"
+  let steps := r.worst.steps.map (fun s => "  " ++ String.leftpad 7 ' ' (fixed s.2.2 3) ++ " ns  " ++
+    String.rightpad 12 ' ' s.1 ++ " " ++ s.2.1)
+  head ++ "critical path to " ++ r.worst.endpoint ++ ":\n" ++ String.join (steps.map (fun l => l ++ "\n"))
+
+end Leeda.Sta

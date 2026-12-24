@@ -65,3 +65,16 @@ def x2Cells : List (String × Nat) :=
 
 #eval x2Cells
 -- expect: [("dff", 1), ("inv", 5), ("nand2", 4)]
+
+-- NLDM lookup: bilinear inside the table, linear outside
+def t22 : Liberty.Table := { idx1 := [1.0, 3.0], idx2 := [10.0, 20.0], vals := [1.0, 2.0, 5.0, 8.0] }
+
+#eval Sta.fixed (Sta.tableAt t22 2.0 15.0) 3
+-- expect: "4.000"
+#eval Sta.fixed (Sta.tableAt t22 1.0 20.0) 3
+-- expect: "2.000"
+#eval Sta.fixed (Sta.tableAt t22 5.0 10.0) 3
+-- expect: "9.000"
+
+#eval (Liberty.numbersOf "values(\"0.5, 1.5e-1\", \"-2, 3E2\");").map (fun x => Sta.fixed (x.add 1000.0) 2)
+-- expect: ["1000.50", "1000.15", "998.00", "1300.00"]

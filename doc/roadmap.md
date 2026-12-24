@@ -76,8 +76,8 @@ leeda/
 | v0.4 | 原生執行：每個子指令預設以 `lee build` 編成原生程式（以設計檔、leeda 原始碼、同目錄 `.lee` 檔與 lee 版本的雜湊快取在 `build/cache/`），`gcd` 的 gatesim 從 26 秒降到 0.5 秒；`--vm` 改回 VM。DSL：`sext`、`shlV`/`shrV`/`sraV`（桶形位移器）、`switch`、`Mem`（暫存器檔，`read`/`write`）；範例 `fifo`、`shifter`、`shiftreg`（以遞迴產生的 n 級移位暫存器） | ✅ |
 | v0.5 | 運算子層證明（`Leeda.Proof.Arith`，kernel 檢查）：合成的算術電路改寫成對閘代數 `Leeda.Gates` 泛型（`Netlist` 上建節點、`Bool` 上計算），所以證明的就是合成實際執行的定義。已證：`addc_spec`、`add_eval`（= `Expr.eval` 的 `+`）、`sub_eval`、`sub_carry_le`、`ult_eval`、`eq_eval`、`val_inj`，以及連到 IR 的 `blast_add`/`blast_sub`。尚未證：乘法、有號比較、`Netlist.mk…` 的常數折疊與結構雜湊（目前由 gatesim 與 yosys 等價檢查把關）| ✅ |
 | v0.6 | `leeda prove`：對具體設計產生 Lee 定理檔，`bv_decide` 證明網表一步 = RTL 一步。**暫停（等 Lee）**：實驗中把網表寫成 `let` 鏈，`bv_decide` 會把共用的節點展開，6 位元漣波加法器超過 5 分鐘，16 位元被記憶體耗盡殺掉；需要 `bv_decide` 保留 `let` 共用（DAG），見 lee-requests #10 | ⏸ |
-| v0.15 | 網表最佳化（重寫規則、常數暫存器、重複暫存器合併），每個最佳化都以 `equiv` 驗證；與 yosys `synth` 的元件數比較 | ⬜ |
-| v0.16 | 設計性質：DSL 裡的 `assert`，模擬時檢查；以 `mealy_invariant` 或 yosys `sat -tempinduct` 證明 | ⬜ |
+| v0.16 | 網表最佳化（重寫規則、常數暫存器、重複暫存器合併），每個最佳化都以 `equiv` 驗證；與 yosys `synth` 的元件數比較 | ⬜ |
+| v0.17 | 設計性質：DSL 裡的 `assert`，模擬時檢查；以 `mealy_invariant` 或 yosys `sat -tempinduct` 證明 | ⬜ |
 
 ### M3 FPGA 流程（iCE40）
 
@@ -88,17 +88,18 @@ leeda/
 | v0.9 | `SB_CARRY` 進位鏈：在網表裡辨認 `Gates.addc` 的全加器進位（`a·b + ci·(a⊕b)`），鏈首的常數進位也接上；每個進位的和位元強制成自己的 LUT（輸入 `I1=a, I2=b, I3=CI`，nextpnr 才會把它和進位裝進同一個邏輯單元），反相器被和位元吸收時改切在反相器輸出上；只用到進位輸出的比較器不值得（每位元多一個反相器和一個單元），兩趟對映後丟掉沒配對的進位；`--no-carry`。HX8K 結果（LC / MHz，leeda 對 yosys `synth_ice40`）：mac 181/173 對 193/139、fifo 79/211 對 80/227、counter 16/287 對 15/365、gcd 123/109 對 96/120（無進位時 118/56）| ✅ |
 | v0.11 | 致能取自 `select` 鏈：`mux(s₁, v₁, mux(s₂, v₂, … q))` 在所有 `sᵢ` 為 0 時保持，改成致能 `s₁ ∨ s₂ ∨ …`、資料去掉最後一層保持；gcd 的 x、y 因此用上 `SB_DFFESR`，HX8K 上 123 → 94 LC（yosys 96）、91 MHz。LC 數與 yosys `synth_ice40` 相比（leeda/yosys）：counter 16/15、fifo 78/80、gcd 94/96、mac 181/193、alu 90/81（純組合的 alu 進位鏈多用了幾個 LC）| ✅ |
 | v0.11a | 初值：Verilog 與網表 JSON 帶上暫存器初值（`reg q = …`、`init` 屬性）；iCE40 正反器上電為 0，所以初值為 1 的位元反相儲存（反相推進 mux／and／or，保留致能與重置結構）；`equiv` 的 `equiv_induct` 只證歸納步、假設暫存器起點相同，有非零初值時 `auto` 直接用會檢查起點的 `sat -tempinduct`。新範例 `lfsr`（種子 0xACE1）；test.sh 確認初值錯的網表會被駁回 | ✅ |
-| v0.12a | ASIC 面積：對映前把 xor 與 mux 拆成 and／or／not，cut 仍會在划算時找回 xor2、mux2，也能找到 a22oi／o22ai／nand 的組合（mux 樹小很多）。面積（µm²，leeda／yosys+abc）：counter 357/293、lfsr 576/551、fifo 1660/1573、gcd 1973/2011、mac 2918/2897、alu 1018/724、shifter 783/673 | ✅ |
-| v0.13 | 區塊 RAM（`SB_RAM40_4K`）：DSL 的 `mem` 對映到 BRAM；IO（`SB_IO`）、時脈 | ⬜ |
-| v0.14 | iCEBreaker 範例（blinky、UART），時序報告；自己的佈局繞線（仿 rueda 的退火 + PathFinder）是長期項目 | ⬜ |
+| v0.14 | 區塊 RAM（`SB_RAM40_4K`）：DSL 的 `mem` 對映到 BRAM；IO（`SB_IO`）、時脈 | ⬜ |
+| v0.15 | iCEBreaker 範例（blinky、UART），時序報告；自己的佈局繞線（仿 rueda 的退火 + PathFinder）是長期項目 | ⬜ |
 
 ### M4 ASIC 流程（sky130）
 
 | 版本 | 內容 | 狀態 |
 |---|---|---|
 | v0.12 | 標準元件對映：`Leeda.Liberty` 讀 Liberty（不論排版；每個元件的面積、腳位、輸出函數直接算成真值表、`ff` 群組）；`Leeda.Asic` 以 LUT 對映的 cut 列舉為基礎，cut 的真值表對到元件函數的任一腳位排列，追蹤每個節點的正反兩種極性（元件可讀反相的葉、可算補數，反相器在兩者間轉換，讓 nand／nor／aoi／oai 派上用場），面積流選擇，兩種極性都被用到的節點改成一個元件加反相器；`s ? b⊕y : b → b ⊕ (s∧y)` 的改寫（加法器外的保持路徑變成閘控進位）；函式庫缺 xor／mux 時先拆成 and／or／not。SKY130 hd 子集放在 `pdk/sky130hd/`（Apache-2.0，取自 rueda）。`leeda asic`（元件表、面積、`-o` 結構化 Verilog、`--lib`）、`gatesim sky130`（每個實例由元件自己的函數重建）、`equiv --arch sky130`（yosys 以 `read_liberty` 讀同一個 Liberty 建模，獨立於 leeda 的函數剖析）。面積（µm²，leeda／yosys `synth; dfflibmap; abc -liberty`）：counter 357/293、lfsr 678/551、fifo 1949/1573、gcd 2407/2011、mac 3167/2897、alu 1229/724、shifter 1089/673；差距主要在 mux 樹（ABC 用 a22oi＋nand 分解，leeda 的單一 cut 只能對到 mux2）| ✅ |
-| v0.17 | OpenROAD 流程（需安裝 OpenROAD，先問使用者）：佈局、CTS、繞線、GDS；或仿 rueda 自己的擺置繞線 | ⬜ |
-| v0.18 | 靜態時序分析、功耗估計、DRC/LVS（KLayout） | ⬜ |
+| v0.12a | ASIC 面積：對映前把 xor 與 mux 拆成 and／or／not，cut 仍會在划算時找回 xor2、mux2，也能找到 a22oi／o22ai／nand 的組合（mux 樹小很多）。面積（µm²，leeda／yosys+abc）：counter 357/293、lfsr 576/551、fifo 1660/1573、gcd 1973/2011、mac 2918/2897、alu 1018/724、shifter 783/673 | ✅ |
+| v0.13 | 靜態時序分析：Liberty 讀入每個腳位的電容與 `timing` 群組（NLDM 表：cell_rise／cell_fall、rise／fall_transition、setup 約束）；`Leeda.Sta` 以負載（扇出腳位電容和）與輸入斜率雙線性內插（表外線性外插）延遲與輸出斜率，沿拓撲序傳播到達時間，起點是輸入與正反器 CLK→Q，終點是輸出與正反器 D（加 setup）。上升／下降取較差者（保守上界），無導線、理想時脈。`leeda sta`、`leeda asic --sta`、網頁 ASIC 分頁附時序報告。SKY130 tt：counter 747 MHz、lfsr 795 MHz、fifo 468 MHz、gcd 167 MHz、mac 158 MHz；alu 組合 3.10 ns。未與 OpenSTA 對照（未安裝）| ✅ |
+| v0.18 | OpenROAD 流程（需安裝 OpenROAD，先問使用者）：佈局、CTS、繞線、GDS；或仿 rueda 自己的擺置繞線 | ⬜ |
+| v0.19 | 功耗估計、DRC/LVS（KLayout） | ⬜ |
 
 ### M5 網頁介面
 
@@ -108,7 +109,7 @@ sim / synth / equiv / gatesim、波形檢視（VCD）、網表統計與電路圖
 | 版本 | 內容 | 狀態 |
 |---|---|---|
 | v0.10 | `leeda serve`（`web/serve.py`：Python 標準函式庫的本機伺服器，只聽 127.0.0.1、只收 JSON、檢查 Host，一次跑一個設計；Lee 還沒有 socket）＋ 單頁介面（沿用 rueda 的深色主題與「左原始碼、右結果」版面）：範例選單、編輯器（行號、縮排、修改存在瀏覽器）、檢查／模擬／Verilog／合成／閘級模擬／等價／FPGA 按鈕、測試與頂層選單、iCE40 晶片選單、錯誤位置可點、SVG 波形（縮放、hex/dec/bin）、網表與 FPGA 元件統計、產出檔下載（.vcd、.v、.json、.asc、.bin）；`web/test.py` 走過 API | ✅ |
-| v0.19 | 瀏覽器內執行：Lee 編譯到 WebAssembly 後（需 Lee 支援，見 lee-requests），不需要伺服器 | ⬜ |
+| v0.20 | 瀏覽器內執行：Lee 編譯到 WebAssembly 後（需 Lee 支援，見 lee-requests），不需要伺服器 | ⬜ |
 
 ### M6 之後（仿 rueda）
 

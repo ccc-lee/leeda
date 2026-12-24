@@ -10,6 +10,7 @@ import Leeda.GateSim
 import Leeda.Ice40
 import Leeda.Liberty
 import Leeda.Asic
+import Leeda.Sta
 
 namespace Leeda.Driver
 
@@ -394,9 +395,26 @@ def cmdAsic (mods : List (String × Module)) (args : List String) : IO Nat := do
           Asic.areaText am.area ++ " µm² (" ++ Path.stem path ++ ")")
         for c in am.cellCounts do
           IO.println ("  " ++ String.rightpad 28 ' ' c.1 ++ String.leftpad 6 ' ' (toString c.2))
+        if args.contains "--sta" then IO.print ((Sta.analyze am).text m.name)
         match opt ["-o", "--verilog"] args with
         | some p => return (if (← writeOut p am.verilog) then 0 else 1)
         | none => return 0
+
+/-- `leeda sta`: static timing of the SKY130 mapping from the Liberty tables. -/
+def cmdSta (mods : List (String × Module)) (args : List String) : IO Nat := do
+  match ← checkedTop "sta" mods args with
+  | none => return 1
+  | some m =>
+    match ← loadLib args with
+    | none => return 2
+    | some (_, cells) =>
+      match Asic.map cells (Synth.synth m) with
+      | .error e =>
+        IO.eprintln ("leeda sta: " ++ e)
+        return 1
+      | .ok am =>
+        IO.print ((Sta.analyze am).text m.name)
+        return 0
 
 /-- Runs a tool, printing its output when it fails (or always with `verbose`). -/
 def tool (cmd : String) (args : List String) (verbose : Bool) : IO (Option IO.Process.Output) := do
@@ -484,6 +502,7 @@ def main (mods : List (String × Module)) (tests : List (String × Test)) : IO U
     else if cmd == "equiv" then cmdEquiv mods rest
     else if cmd == "fpga" then cmdFpga mods rest
     else if cmd == "asic" then cmdAsic mods rest
+    else if cmd == "sta" then cmdSta mods rest
     else do
       IO.eprintln usage
       pure 2

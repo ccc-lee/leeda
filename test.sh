@@ -53,6 +53,14 @@ for f in examples/*.lee; do
   fi
   echo
 done
+# static timing: the counter's 8-bit increment is a few cells deep, the multiplier much deeper
+if bin/leeda sta examples/counter.lee > "$out/sta_counter.log" 2>&1 && bin/leeda sta examples/mac.lee > "$out/sta_mac.log" 2>&1 &&
+   python3 -c "
+import re, sys
+p = [float(re.search(r'clock period ([0-9.]+) ns', open(f).read()).group(1)) for f in sys.argv[1:]]
+sys.exit(0 if 0.5 < p[0] < 3 and p[1] > 2 * p[0] else 1)" "$out/sta_counter.log" "$out/sta_mac.log"
+then echo "ok   sta: counter $(grep -o 'fmax [0-9.]* MHz' "$out/sta_counter.log"), mac $(grep -o 'fmax [0-9.]* MHz' "$out/sta_mac.log")"
+else echo "FAIL sta"; cat "$out/sta_counter.log"; fail=1; fi
 if have yosys; then
   # a broken netlist must be refuted: the counter's first AND made an OR
   python3 -c "import sys; s=open(sys.argv[1]).read(); open(sys.argv[2],'w').write(s.replace('\"\$_AND_\"','\"\$_OR_\"',1))" \

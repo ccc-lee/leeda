@@ -11,4 +11,5 @@ import Leeda.GateSim
 import Leeda.Ice40
 import Leeda.Liberty
 import Leeda.Asic
+import Leeda.Sta
 import Leeda.Driver

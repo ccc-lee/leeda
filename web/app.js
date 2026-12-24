@@ -269,7 +269,9 @@ function show(cmd, res) {
     // leeda asic prints "  CELL  COUNT" lines after the summary
     const rows = res.out.split("\n").map((l) => l.trim().split(/\s+/)).filter((p) => p.length === 2 && /^\d+$/.test(p[1]));
     table($("asicstats"), ["元件", "數量"], rows);
-    $("asic").textContent = (res.out.split("\n")[0] || "") + "\n\n" + f["sky130.v"];
+    // the summary line and the timing report (the lines that are not cell counts)
+    const report = res.out.split("\n").filter((l) => !/^\s+\S+\s+\d+$/.test(l)).join("\n");
+    $("asic").textContent = report + "\n" + f["sky130.v"];
     mark("asic", true);
     if (ok) tab = "asic";
   }
