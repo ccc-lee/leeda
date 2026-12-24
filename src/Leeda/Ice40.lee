@@ -214,17 +214,38 @@ makes `rst ? init : next`, i.e. `¬rst ∧ next` or `rst ∨ next`, and a regist
 that keeps its value has `next = e ? v : q`. With both an enable and a reset
 the cell's enable must also be on during reset (`SB_DFFESR` resets only when
 enabled), so it becomes `e ∨ rst`, a node added to the netlist. -/
+/-- A register's hold path: `d = mux(s₁, v₁, mux(s₂, v₂, … q))` keeps `q`
+exactly when no `sᵢ` holds, so it is the enable `s₁ ∨ s₂ ∨ …` with data
+`mux(s₁, v₁, mux(s₂, v₂, …))` (the last `v` without its mux). A mux with `q`
+as its true side holds when its select is 1. -/
+def holdOf (q : Nat) : Nat → Nat → Netlist → Option (Nat × Nat × Netlist)
+  | 0, _, _ => none
+  | fuel + 1, x, n =>
+    match n.node x with
+    | .mux s a b =>
+      if b == q then some (s, a, n)
+      else if a == q then
+        let ns := n.mkNot s
+        some (ns.1, b, ns.2)
+      else
+        match holdOf q fuel b n with
+        | some r =>
+          let eo := r.2.2.mkOr s r.1
+          let dm := eo.2.mkMux s a r.2.1
+          some (eo.1, dm.1, dm.2)
+        | none => none
+    | _ => none
+
 def classify (r : Nat) (q d : Nat) (n : Netlist) : Ff × Netlist :=
   let p := splitRs r d n
   let rs := p.1
   let d1 := p.2
-  match n.node d1 with
-  | .mux e v q' =>
-    if q' != q then ({ q := q, d := d1, en := none, rs := rs, rst := r }, n) else
-    if rs.isNone then ({ q := q, d := v, en := some e, rs := none, rst := r }, n) else
-    let eo := n.mkOr e r
-    ({ q := q, d := v, en := some eo.1, rs := rs, rst := r }, eo.2)
-  | _ => ({ q := q, d := d1, en := none, rs := rs, rst := r }, n)
+  match holdOf q 16 d1 n with
+  | none => ({ q := q, d := d1, en := none, rs := rs, rst := r }, n)
+  | some h =>
+    if rs.isNone then ({ q := q, d := h.2.1, en := some h.1, rs := none, rst := r }, h.2.2) else
+    let eo := h.2.2.mkOr h.1 r
+    ({ q := q, d := h.2.1, en := some eo.1, rs := rs, rst := r }, eo.2)
 
 /-- Covers the netlist: LUTs and carries for the gates the outputs and flip-flops need. -/
 partial def cover (n : Netlist) (cs : Cuts) (carries : HashMap Nat Carry) :
