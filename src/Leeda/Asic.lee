@@ -221,11 +221,9 @@ def isPlainFf (c : Liberty.Cell) : Bool :=
 no initial value, so `rst` sets it, and the check starts from 0). -/
 def map (cells : List Liberty.Cell) (n0 : Netlist) : Except String Mapped :=
   let lib := matchTable cells
-  -- xor and mux in any polarity of inputs and output, as one cell
-  let has := fun (k t : Nat) => (List.range (2 ^ k)).any (fun mask =>
-    let tm := flipInputs k t mask
-    lib.contains (key k tm) || lib.contains (key k (Liberty.fullTable k - tm)))
-  let n := (n0.zeroInits.muxToXor).lower (has 2 6) (has 3 202)
+  -- xor and mux as and / or / not: the cuts still find xor2 and mux2 where they
+  -- are cheapest, and also the aoi / oai / nand forms (smaller for mux trees)
+  let n := (n0.zeroInits.muxToXor).lower false false
   let live := n.live
   match cells.find? isPlainFf, lib.get? (key 1 1) with
   | none, _ => .error "the library has no plain D flip-flop (clocked_on CLK, next_state D, no reset)"

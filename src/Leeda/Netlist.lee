@@ -281,8 +281,8 @@ def lowerStep (xorOk muxOk : Bool) (n : Netlist) (acc : Netlist × HashMap Nat N
     put (e.2.mkOr t.1 e.1)
   | .dff nm b ini d => put (nl.push (.dff nm b ini d))
 
-/-- The netlist with xor and mux gates made of and, or and not where a cell
-library has no cell for them. -/
+/-- The netlist with xor (unless `xorOk`) and mux (unless `muxOk`) gates made
+of and, or and not. -/
 def Netlist.lower (n : Netlist) (xorOk muxOk : Bool) : Netlist :=
   if xorOk && muxOk then n else
   let r := (List.range n.nodes.size).foldl (lowerStep xorOk muxOk n) (Netlist.empty n.name, HashMap.empty)
