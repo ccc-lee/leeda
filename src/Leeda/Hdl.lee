@@ -217,6 +217,16 @@ def Mem.readSync {n k : Nat} (m : Mem n) (addr : Sig k) : Build (Sig n) := do
     if mm.name == m.name then { mm with reads := mm.reads ++ [(q, addr.e)] } else mm) }
   return ⟨.ref q n⟩
 
+/-- A synchronous read port named `q` (as `readSync`): for a port whose address
+depends on signals made after it, use `readPort` first and `readSyncAs` later. -/
+def Mem.readSyncAs {n k : Nat} (m : Mem n) (q : String) (addr : Sig k) : Build (Sig n) := do
+  St.modify (fun s => { s with mems := s.mems.map (fun mm =>
+    if mm.name == m.name then { mm with reads := mm.reads ++ [(q, addr.e)] } else mm) })
+  return ⟨.ref q n⟩
+
+/-- The data of read port `q` (made by `readSyncAs`, before or after). -/
+def Mem.readPort {n : Nat} (_ : Mem n) (q : String) : Sig n := ⟨.ref q n⟩
+
 /-- Writes `v` at `addr` on the clock edge when `en` is 1 (a write port; with
 several, a later one wins). -/
 def Mem.write {n k : Nat} (m : Mem n) (en : Sig 1) (addr : Sig k) (v : Sig n) : Build Unit :=

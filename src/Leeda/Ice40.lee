@@ -516,7 +516,9 @@ def carryJ (c : Carry) : String :=
 /-- The mapped design as yosys JSON with iCE40 cells. -/
 /-- The registers the JSON names (yosys pairs them with the RTL's in
 `equiv_make`): those whose bits are flip-flops, or with `inverted` also
-flip-flops stored inverted (`zeroInits`), which then get an inverter LUT. -/
+flip-flops stored inverted (`zeroInits`), which then get an inverter LUT.
+A register some of whose bits are gone (unused, so pruned) is named bit by
+bit, `name[k]`, as yosys's `splitnets` names the RTL's (`partialRegs`). -/
 def Mapped.regNets (m : Mapped) (inverted : Bool) : List (String × List Nat) × List Lut :=
   let n := m.net
   let ffIds := m.ffs.map (fun f => f.q)
@@ -525,10 +527,19 @@ def Mapped.regNets (m : Mapped) (inverted : Bool) : List (String × List Nat) ×
   let invOf : Nat → Option Nat := fun b => match n.node b with
     | .not d => if inverted && ffIds.contains d then some d else none
     | _ => none
-  let regs := n.names.filter (fun p => !portNames.contains p.1 && !p.2.isEmpty &&
-    p.2.all (fun b => ffIds.contains b || (invOf b).isSome))
+  let isReg := fun (b : Nat) => ffIds.contains b || (invOf b).isSome
+  let full := n.names.filter (fun p => !portNames.contains p.1 && !p.2.isEmpty && p.2.all isReg)
+  let part := n.names.filter (fun p => !portNames.contains p.1 && p.2.any isReg && !p.2.all isReg)
+  let bitwise := part.foldl (fun (acc : List (String × List Nat)) p => acc ++
+    ((List.enum p.2).filter (fun q => isReg q.2)).map (fun q => (p.1 ++ "[" ++ toString q.1 ++ "]", [q.2]))) []
+  let regs := full ++ bitwise
   let invs := (regs.foldl (fun (acc : List Nat) p => acc ++ p.2.filter (fun b => (invOf b).isSome && !lutOuts.contains b)) []).eraseDups
   (regs, invs.map (fun b => { out := b, ins := [(invOf b).getD 0], init := 0x5555 }))
+
+/-- The registers `regNets` names bit by bit. -/
+def Mapped.partialRegs (m : Mapped) (inverted : Bool) : List String :=
+  (((m.regNets inverted).1.filter (fun p => p.1.endsWith "]")).map (fun p =>
+    String.mk ((p.1.toList.reverse.dropWhile (fun c => c != '[')).drop 1).reverse)).eraseDups
 
 /-- The netlist ports that stand for block RAM pins, not module ports. -/
 def Mapped.ramPorts (m : Mapped) : List String :=

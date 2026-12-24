@@ -279,7 +279,9 @@ def ice40Cells : String :=
 models when `cells.v` is in `dir`). -/
 def loadBoth (top dir : String) (gate : String) : String :=
   let t := Verilog.ident top
-  "read_verilog " ++ Path.join dir "gold.v" ++ "\nprep -top " ++ t ++ "\nmemory\nopt_clean\nrename " ++ t ++ " gold\ndesign -stash gold\n" ++
+  -- split.ys splits the registers the gate side names bit by bit (`Ice40.Mapped.partialRegs`)
+  "read_verilog " ++ Path.join dir "gold.v" ++ "\nprep -top " ++ t ++ "\nmemory\nopt_clean\nscript " ++ Path.join dir "split.ys" ++
+    "\nrename " ++ t ++ " gold\ndesign -stash gold\n" ++
   gate ++ "rename " ++ t ++ " gate\ndesign -stash gate\n" ++
   "design -copy-from gold -as gold gold\ndesign -copy-from gate -as gate gate\n"
 
@@ -373,6 +375,8 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
       else if asic then IO.writeFile (Path.join dir "gate.v") ((asicMap.map (fun am => am.verilogWith true)).getD "")
       else IO.writeFile (Path.join dir "gate.json") (Yosys.json n)
     if ice then IO.writeFile (Path.join dir "cells.v") ice40Cells
+    let splitRegs := if ice && (opt ["--gate"] args).isNone then (ice40Of m true false true).partialRegs true else []
+    IO.writeFile (Path.join dir "split.ys") (String.join (splitRegs.map (fun r => "splitnets w:" ++ r ++ "\n")))
     let load := gateLoad m.name dir arch lib
     let method := (opt ["--method"] args).getD "auto"
     let secs := (opt ["--timeout"] args).getD "120"

@@ -30,9 +30,12 @@ have() { command -v "$1" > /dev/null; }
 for f in examples/*.lee; do
   n=$(basename "$f" .lee)
   printf '%-10s' "$n"
+  # a design marked `-- leeda: big` (the processor) skips the checks on its flat gate netlist,
+  # where its memories are tens of thousands of gates: those on the iCE40 mapping (block RAM) stay
+  big=0; grep -q '^-- leeda: big' "$f" && big=1
   check "$n" sim bin/leeda sim "$f"
   bin/leeda sim --trace "$f" | grep -v '^test ' > "$out/$n.trace" || true
-  check "$n" synth bin/leeda synth -o "$out/$n.json" --verilog "$out/${n}_net.v" "$f"
+  [ $big = 1 ] || check "$n" synth bin/leeda synth -o "$out/$n.json" --verilog "$out/${n}_net.v" "$f"
   if have iverilog; then
     # each test: the word-level Verilog and the netlist of its module under iverilog give the simulator's trace
     : > "$out/$n.iv"; : > "$out/$n.niv"
@@ -40,17 +43,21 @@ for f in examples/*.lee; do
       bin/leeda verilog --test "$t" -o "$out/${n}_$t.v" --tb "$out/${n}_${t}_tb.v" "$f"
       iverilog -g2012 -o "$out/$n.vvp" "$out/${n}_$t.v" "$out/${n}_${t}_tb.v"
       vvp -n "$out/$n.vvp" | grep -v 'finish called' >> "$out/$n.iv"
+      [ $big = 1 ] && continue
       bin/leeda synth --test "$t" --verilog "$out/${n}_${t}_net.v" "$f" > /dev/null
       iverilog -g2012 -o "$out/${n}_net.vvp" "$out/${n}_${t}_net.v" "$out/${n}_${t}_tb.v"
       vvp -n "$out/${n}_net.vvp" | grep -v 'finish called' >> "$out/$n.niv"
     done
     check "$n" iverilog same "$out/$n.trace" "$out/$n.iv"
-    check "$n" netlist same "$out/$n.trace" "$out/$n.niv"
+    [ $big = 1 ] || check "$n" netlist same "$out/$n.trace" "$out/$n.niv"
   fi
-  [ $quick = 1 ] || check "$n" gatesim bin/leeda gatesim "$f"
+  [ $quick = 1 ] || [ $big = 1 ] || check "$n" gatesim bin/leeda gatesim "$f"
   [ $quick = 1 ] || check "$n" ice40sim bin/leeda gatesim ice40 "$f"
-  [ $quick = 1 ] || check "$n" asicsim bin/leeda gatesim sky130 "$f"
-  if have yosys; then
+  [ $quick = 1 ] || [ $big = 1 ] || check "$n" asicsim bin/leeda gatesim sky130 "$f"
+  if have yosys && [ $big = 1 ]; then
+    check "$n" formal bin/leeda formal "$f"
+    check "$n" ice40eq bin/leeda equiv --arch ice40 "$f"
+  elif have yosys; then
     check "$n" readback yosys -q -p "read_json $out/$n.json; hierarchy -check -auto-top; check -assert"
     check "$n" equiv bin/leeda equiv "$f"
     check "$n" ice40eq bin/leeda equiv --arch ice40 "$f"
@@ -101,6 +108,20 @@ if have yosys; then
        vvp -n "$out/rf_ice.vvp" | grep -v 'finish called' | diff -q - "$out/regfile.trace" > /dev/null
     then echo "ok   regfile: block RAM placed and routed; agrees with yosys's SB_RAM40_4K model"
     else echo "FAIL regfile: block RAM flow"; tail -5 "$out/rf.log"; fail=1; fi
+    # the RV32I processor on the HX8K: memory and register file in block RAM, timing met at 12 MHz,
+    # and every program of its test benches on the mapping under yosys's iCE40 cell models
+    if bin/leeda fpga --device hx8k --package ct256 --asc "$out/rv.asc" -o "$out/rv.json" examples/rv32i.lee > "$out/rv.log" 2>&1 &&
+       grep -q "8 SB_RAM40_4K" "$out/rv.log" && grep -q "PASS at 12.00 MHz" "$out/rv.log" &&
+       yosys -q -p "read_verilog -lib $cells_sim; read_json $out/rv.json; write_verilog -noattr $out/rv_ice.v"; then
+      : > "$out/rv_ice.trace"
+      for t in $(bin/leeda list examples/rv32i.lee | awk '$1 == "test" {print $2}'); do
+        iverilog -g2012 -o "$out/rv_ice.vvp" "$out/rv_ice.v" "$out/rv32i_${t}_tb.v" "$cells_sim" 2> /dev/null &&
+          vvp -n "$out/rv_ice.vvp" | grep -v 'finish called' >> "$out/rv_ice.trace"
+      done
+      if same "$out/rv_ice.trace" "$out/rv32i.trace"
+      then echo "ok   rv32i: $(grep -o '[0-9]* SB_LUT4' "$out/rv.log"), 8 block RAMs, $(grep -o '[0-9.]* MHz' "$out/rv.log" | head -1); its programs pass under yosys's cell models"
+      else echo "FAIL rv32i: the iCE40 mapping under yosys's cell models"; fail=1; fi
+    else echo "FAIL rv32i: iCE40 flow"; tail -5 "$out/rv.log"; fail=1; fi
   fi
   for m in induct sat; do
     if bin/leeda equiv --method $m --gate "$out/counter_bad.json" examples/counter.lee > "$out/bad_$m.log" 2>&1; then

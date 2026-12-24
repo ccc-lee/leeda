@@ -100,7 +100,8 @@ leeda/
 
 | 版本 | 內容 | 狀態 |
 |---|---|---|
-| v0.30 | RV32I 單週期／多週期 CPU（leeda DSL），在 RTL 模擬上與 `Models.RiscV` 逐指令比對（共同模擬）；需要 DSL 的記憶體（暫存器檔、指令／資料 RAM）| ⬜ |
+| v0.30 | `examples/rv32i.lee`：RV32I 多週期處理器（取指、解碼、執行、記憶體，每指令 3 或 4 週期），1 KiB 記憶體與暫存器檔都是同步讀取的記憶體；`run` 為 0 時經 `prog_*` 載入程式，`ecall`／`ebreak` 停機，非法指令停機並設 `trapped`。測試台 `import Models.RiscV`，同一程式在處理器與 ISA 模型上跑，結束時 pc、停機與 x1…x31 必須相同（加總迴圈、位元組／半字載入儲存與符號延伸、各種 ALU 與移位、函式呼叫與六種分支、非法指令）。HX8K：1577 LUT + 8 個區塊 RAM，1669 LC、24 MHz（yosys：1664 LC、54 MHz）；`equiv --arch ice40` 以 equiv_induct 證明 RAM 以外的對映（87 秒；只剩部分位元的暫存器逐位元配對，`splitnets`）；所有程式在 yosys 的 iCE40 元件模型下以 iverilog 重跑一致；性質由 `leeda formal` 證明。DSL 新增 `readPort`／`readSyncAs`（位址晚於使用處決定的讀取埠）。`test.sh` 對標 `-- leeda: big` 的設計略過平坦閘網表與 ASIC 檢查（記憶體展開成三萬五千個閘）| ✅ |
+| v0.30a | 處理器時序：LUT 深度 38 → 接近 yosys 的 54 MHz（關鍵路徑上的運算共享、依深度的切割選擇）| ⬜ |
 | v0.31 | 定理 ③：CPU 在指令退出時符合 ISA 模型（Burch–Dill flushing），Lee 證明；驗收：`lee-check --show` 列出的公理只有明列的假設 | ⬜ |
 | v0.32 | 上 FPGA（iCEBreaker／HX8K）：區塊 RAM、UART，通過 riscv-tests 與 riscv-arch-test | ⬜ |
 | v0.33 | 周邊（UART、CLINT、PLIC）符合 Lee 的 `models/platform` | ⬜ |
