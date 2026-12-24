@@ -41,7 +41,7 @@ for f in examples/*.lee; do
   fi
   [ $quick = 1 ] || check "$n" gatesim bin/leeda gatesim "$f"
   if have yosys; then
-    check "$n" readback yosys -q -p "read_json $out/$n.json; hierarchy -check -top $n; check -assert"
+    check "$n" readback yosys -q -p "read_json $out/$n.json; hierarchy -check -auto-top; check -assert"
     check "$n" equiv bin/leeda equiv "$f"
   fi
   echo

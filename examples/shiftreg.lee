@@ -1,0 +1,36 @@
+/-! Generators are Lee functions: an `n`-stage, `w`-bit shift register built
+by recursion over the stages; the module is one instance of it. -/
+import Leeda
+open Leeda
+
+/-- `n` registers in a chain after `d`; returns the last stage. -/
+def chain {w : Nat} (name : String) (d : Sig w) : Nat → Nat → Build (Sig w)
+  | 0, _ => pure d
+  | k + 1, i => do
+    let r ← reg (name ++ toString i) w 0
+    r <== d
+    chain name r k (i + 1)
+
+def shiftReg (n w : Nat) : Module := Module.build ("shift" ++ toString n) do
+  let d ← input "d" w
+  let q ← chain "s" d n 0
+  output "q" q
+
+def shift5 : Module := shiftReg 5 4
+
+def shift5Test : Test := Test.build "shift5" shift5 do
+  poke "d" 1
+  tick
+  poke "d" 2
+  tick
+  poke "d" 3
+  tick
+  poke "d" 0
+  ticks 2
+  expect "q" 1
+  tick
+  expect "q" 2
+  tick
+  expect "q" 3
+  tick
+  expect "q" 0

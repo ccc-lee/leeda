@@ -22,6 +22,10 @@ def usage : String :=
   "leeda " ++ version ++ ": an EDA toolchain in Lee, with Lee as the HDL\n\n" ++
   "usage: leeda <command> [options] FILE.lee\n\n" ++
   String.join (commands.map (fun c => "  " ++ String.rightpad 10 ' ' c.1 ++ c.2 ++ "\n")) ++
+  "\noptions for every command: --native (build with lee build, cached in build/cache; the default\n" ++
+  "  except for list and check), --vm (run on lee's VM)\n" ++
+  "\noptions for every command: --native (build with lee build, cached in build/cache; the default\n" ++
+  "  except for list and check), --vm (run on lee's VM)\n" ++
   "\nenvironment: LEEDA_HOME (leeda's checkout; set by bin/leeda), LEE (the lee executable)\n"
 
 /-- The name declared by a line `def NAME : TYPE …` when TYPE is `ty` (or `Leeda.ty`). -/
@@ -42,7 +46,52 @@ def listText (names : List String) : String :=
 def hasMain (src : String) : Bool :=
   src.lines.any (fun l => l.startsWith "def main " || l.startsWith "def main:")
 
-def runFile (h lee file cmd : String) (opts : List String) : IO Nat := do
+/-- The text of every `.lee` file in `dir` (for the build cache's key). -/
+def dirText (dir : String) : IO String := do
+  match ← IO.FS.readDir dir with
+  | .error _ => return ""
+  | .ok names =>
+    let mut acc := ""
+    for n in names do
+      if n.endsWith ".lee" then
+        match ← IO.FS.readFile (Path.join dir n) with
+        | .ok t => acc := acc ++ n ++ "\n" ++ t
+        | .error _ => pure ()
+    return acc
+
+/-- Runs `lee` with `LEE_PATH` set; stderr has the generated file's name replaced by the design's. -/
+def leeCall (lee lp dfile file : String) (args : List String) : IO (Option IO.Process.Output) := do
+  match ← IO.Process.output { cmd := "env", args := ["LEE_PATH=" ++ lp, lee] ++ args } with
+  | .error e =>
+    IO.eprintln ("leeda: cannot run " ++ lee ++ ": " ++ toString e)
+    return none
+  | .ok o => return some { o with stderr := o.stderr.replace dfile file }
+
+def showOut (o : IO.Process.Output) : IO Nat := do
+  IO.print o.stdout
+  IO.eprint o.stderr
+  return o.exitCode
+
+/-- Builds `exe` from `driver` unless it exists: 0, or the failing exit code. -/
+def ensureBuilt (lee lp file exe dfile driver : String) : IO Nat := do
+  if (← IO.FS.exists exe) then return 0
+  IO.writeFile dfile driver
+  match ← leeCall lee lp dfile file ["build", "-o", exe, dfile] with
+  | none => return 2
+  | some o =>
+    if o.exitCode == 0 then return 0
+    let _ ← showOut o
+    return o.exitCode
+
+def leeVersion (lee : String) : IO String := do
+  match ← IO.Process.output { cmd := lee, args := ["--version"] } with
+  | .ok o => return o.stdout
+  | .error _ => return ""
+
+/-- Commands that run on the VM unless `--native` is given (they finish at once). -/
+def vmByDefault : List String := ["list", "check"]
+
+def runFile (h lee file cmd : String) (opts0 : List String) : IO Nat := do
   match ← IO.FS.readFile file with
   | .error e =>
     IO.eprintln ("leeda: " ++ toString e)
@@ -51,31 +100,45 @@ def runFile (h lee file cmd : String) (opts : List String) : IO Nat := do
     if hasMain src then
       IO.eprintln ("leeda: " ++ file ++ " defines `main`; a design file must not")
       return 2
+    let native := opts0.contains "--native" || (!opts0.contains "--vm" && !vmByDefault.contains cmd)
+    let opts := opts0.filter (fun o => o != "--native" && o != "--vm")
     let mods := src.lines.filterMap (declOf "Module")
     let tests := src.lines.filterMap (declOf "Test")
     let driver := src ++ "\n\ndef main : IO Unit := Leeda.Driver.main " ++ listText mods ++ " " ++
       listText tests ++ "\n"
-    let tmp := (← IO.getEnv "TMPDIR").getD "/tmp"
-    let stamp ← IO.monoNanosNow
     let stem := Path.stem file
-    let dir := Path.join tmp ("leeda-" ++ toString stamp)
-    let _ ← IO.FS.createDirAll dir
-    let dfile := Path.join dir (stem ++ ".lee")
-    IO.writeFile dfile driver
     let fdir0 := Path.parent file
     let fdir := if fdir0.isEmpty then "." else fdir0
     let lp := Path.join h "src" ++ ":" ++ fdir
-    let r ← IO.Process.output { cmd := "env", args := ["LEE_PATH=" ++ lp, lee, "run", dfile, "--", cmd] ++ opts }
-    let _ ← IO.FS.removeAll dir
-    match r with
-    | .error e =>
-      IO.eprintln ("leeda: cannot run " ++ lee ++ ": " ++ toString e)
-      return 2
-    | .ok o =>
-      IO.print o.stdout
-      -- Lee's errors name the generated file: point them at the design file
-      IO.eprint (o.stderr.replace dfile file)
-      return o.exitCode
+    if native then
+      -- a native build, cached by the text of everything it is made from
+      let leeVer ← leeVersion lee
+      let libText ← dirText (Path.join (Path.join h "src") "Leeda")
+      let sibText ← dirText fdir
+      let key := String.hash (leeVer ++ driver ++ libText ++ sibText)
+      let cache := Path.join (Path.join h "build") "cache"
+      let _ ← IO.FS.createDirAll cache
+      let exe := Path.join cache (stem ++ "-" ++ toString key)
+      let dfile := exe ++ ".lee"
+      let built ← ensureBuilt lee lp file exe dfile driver
+      if built != 0 then return built
+      match ← IO.Process.output { cmd := exe, args := [cmd] ++ opts } with
+      | .error e =>
+        IO.eprintln ("leeda: cannot run " ++ exe ++ ": " ++ toString e)
+        return 2
+      | .ok o => showOut o
+    else
+      let tmp := (← IO.getEnv "TMPDIR").getD "/tmp"
+      let stamp ← IO.monoNanosNow
+      let dir := Path.join tmp ("leeda-" ++ toString stamp)
+      let _ ← IO.FS.createDirAll dir
+      let dfile := Path.join dir (stem ++ ".lee")
+      IO.writeFile dfile driver
+      let r ← leeCall lee lp dfile file (["run", dfile, "--", cmd] ++ opts)
+      let _ ← IO.FS.removeAll dir
+      match r with
+      | none => return 2
+      | some o => showOut o
 
 def run (cmd : String) (rest : List String) : IO Nat := do
   let files := rest.filter (fun a => a.endsWith ".lee")

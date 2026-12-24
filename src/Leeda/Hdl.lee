@@ -29,6 +29,12 @@ structure Sig (n : Nat) where
 
 namespace Sig
 
+/-- `k ≥ 1` copies of the 1-bit expression `b`, concatenated. -/
+def repBit (b : Expr) : Nat → Expr
+  | 0 => b
+  | 1 => b
+  | k + 1 => .concat b (repBit b k)
+
 def lit (n v : Nat) : Sig n := ⟨.const n v⟩
 instance {n k : Nat} : OfNat (Sig n) k := ⟨⟨.const n k⟩⟩
 
@@ -80,6 +86,28 @@ def trunc {n : Nat} (a : Sig n) (m : Nat) : Sig m
     ensures result.e = Expr.slice a.e 0 m
     := ⟨.slice a.e 0 m⟩
 
+/-- Sign extension to `m ≥ n` bits (`n > 0`). -/
+def sext {n : Nat} (a : Sig n) (m : Nat) : Sig m
+    requires h : 0 < n ∧ n ≤ m
+    ensures result.e = (if m == n then a.e else Expr.concat (Sig.repBit (Expr.slice a.e (n - 1) 1) (m - n)) a.e)
+    := ⟨if m == n then a.e else .concat (Sig.repBit (.slice a.e (n - 1) 1) (m - n)) a.e⟩
+
+/-- Shift left by a signal (a barrel shifter: one mux level per bit of `s`). -/
+def shlV {n k : Nat} (a : Sig n) (s : Sig k) : Sig n :=
+  ⟨(List.range k).foldl (fun (acc : Expr) i => .mux (.slice s.e i 1) (.shl acc (2 ^ i)) acc) a.e⟩
+
+/-- Logical shift right by a signal. -/
+def shrV {n k : Nat} (a : Sig n) (s : Sig k) : Sig n :=
+  ⟨(List.range k).foldl (fun (acc : Expr) i => .mux (.slice s.e i 1) (.shr acc (2 ^ i)) acc) a.e⟩
+
+/-- Arithmetic shift right by a signal (`n > 0`). -/
+def sraV {n k : Nat} (a : Sig n) (s : Sig k) : Sig n :=
+  let top := Expr.slice a.e (n - 1) 1
+  let fill := fun (j : Nat) (acc : Expr) =>
+    if j ≥ n then Sig.repBit top n else
+    Expr.concat (Sig.repBit top j) (Expr.slice acc j (n - j))
+  ⟨(List.range k).foldl (fun (acc : Expr) i => .mux (.slice s.e i 1) (fill (2 ^ i) acc) acc) a.e⟩
+
 def any {n : Nat} (a : Sig n) : Sig 1 := ⟨.redOr a.e⟩
 def all {n : Nat} (a : Sig n) : Sig 1 := ⟨.redAnd a.e⟩
 def parity {n : Nat} (a : Sig n) : Sig 1 := ⟨.redXor a.e⟩
@@ -101,6 +129,10 @@ prefix:max "~~~" => Sig.not
 infix:50 " === " => Sig.eq
 infix:50 " =/= " => Sig.ne
 infixl:67 " ++: " => Sig.concat
+
+/-- The value for the first key equal to `sel`, else `dflt`. -/
+def switch {k n : Nat} (sel : Sig k) (cases : List (Nat × Sig n)) (dflt : Sig n) : Sig n :=
+  select (cases.map (fun c => (sel === Sig.lit k c.1, c.2))) dflt
 
 -- ---- the builder ----
 
@@ -153,6 +185,28 @@ def assignNext {n : Nat} (r : Sig n) (v : Sig n) : Build Unit :=
   | _ => St.pure ()
 
 infix:40 " <== " => assignNext
+
+/-- A register file: `depth` registers of `n` bits (`NAME_0`, `NAME_1`, …),
+reset to 0, one write port. -/
+structure Mem (n : Nat) where
+  name : String
+  regs : List (Sig n)
+
+def mem (name : String) (depth n : Nat) : Build (Mem n) := do
+  let mut rs : List (Sig n) := []
+  for i in List.range depth do
+    let r ← reg (name ++ "_" ++ toString i) n 0
+    rs := rs ++ [r]
+  return { name := name, regs := rs }
+
+/-- The word at `addr` (0 beyond the depth). -/
+def Mem.read {n k : Nat} (m : Mem n) (addr : Sig k) : Sig n :=
+  select ((List.enum m.regs).map (fun p => (addr === Sig.lit k p.1, p.2))) 0
+
+/-- Writes `v` at `addr` on the clock edge when `en` is 1. -/
+def Mem.write {n k : Nat} (m : Mem n) (en : Sig 1) (addr : Sig k) (v : Sig n) : Build Unit := do
+  for p in List.enum m.regs do
+    p.2 <== mux (en &&& (addr === Sig.lit k p.1)) v p.2
 
 /-- The module a builder describes. -/
 def Module.build (name : String) (b : Build Unit) : Module :=

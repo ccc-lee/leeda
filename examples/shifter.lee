@@ -1,0 +1,30 @@
+/-! Variable shifts, sign extension and `switch`: a 16-bit shifter unit. -/
+import Leeda
+open Leeda
+
+def shifter : Module := Module.build "shifter" do
+  let a ← input "a" 8
+  let s ← input "s" 3
+  let op ← input "op" 2
+  let wide ← wire "wide" (Sig.sext a 16)
+  let r := switch op [(0, wide.shlV s), (1, wide.shrV s), (2, wide.sraV s)] (Sig.zext a 16)
+  output "y" r
+
+def shifterTest : Test := Test.build "shifter" shifter do
+  poke "a" 0x93
+  poke "s" 3
+  peek "wide"
+  poke "op" 0
+  expect "y" 0xfc98
+  poke "op" 1
+  expect "y" 0x1ff2
+  poke "op" 2
+  expect "y" 0xfff2
+  poke "op" 3
+  expect "y" 0x93
+  poke "a" 0x41
+  poke "s" 7
+  poke "op" 2
+  expect "y" 0
+  poke "op" 0
+  expect "y" 0x2080
