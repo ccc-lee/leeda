@@ -1,0 +1,31 @@
+/-! A 16-bit Fibonacci LFSR (x¹⁶ + x¹⁴ + x¹³ + x¹¹ + 1). Its register must not
+start at 0, so it exercises initial values through every flow: the iCE40
+mapping stores the bits that start at 1 inverted (its flip-flops power up
+at 0), and `equiv` checks the initial state. -/
+import Leeda
+open Leeda
+
+def lfsr : Module := Module.build "lfsr" do
+  let en ← input "en" 1
+  let q ← reg "q" 16 0xACE1
+  let fb ← wire "fb" (q.bit 0 ^^^ q.bit 2 ^^^ q.bit 3 ^^^ q.bit 5)
+  q <== mux en (fb ++: q.slice 1 15) q
+  output "value" q
+
+def lfsrTest : Test := Test.build "lfsr" lfsr do
+  expect "value" 44257
+  poke "en" 1
+  tick
+  expect "value" 22128
+  tick
+  expect "value" 43832
+  poke "en" 0
+  ticks 3
+  expect "value" 43832
+  poke "en" 1
+  tick
+  expect "value" 21916
+  ticks 16
+  poke "en" 0
+  tick
+  expect "value" 59620

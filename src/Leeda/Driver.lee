@@ -272,12 +272,22 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
     if ice then IO.writeFile (Path.join dir "cells.v") ice40Cells
     let method := (opt ["--method"] args).getD "auto"
     let secs := (opt ["--timeout"] args).getD "120"
+    -- equiv_induct proves the induction step only: it takes the paired registers
+    -- to start equal. With initial values other than 0 that is not given, so
+    -- auto goes straight to sat -tempinduct, which checks the start too.
+    let gateRead ← IO.FS.readFile (Path.join dir "gate.json")
+    let gateText := match gateRead with
+      | .ok t => t
+      | .error _ => ""
+    let inits := m.regs.any (fun r => r.init != 0) || "\"init\"".isInfixOf gateText
+    if method == "induct" && inits then
+      IO.eprintln "leeda equiv: warning: --method induct takes registers to start equal; initial values are not checked"
     -- auto: equiv_induct for a short while; if it times out or cannot prove it, sat -tempinduct
-    let first := if method == "auto" then "induct" else method
-    let firstSecs := if method == "auto" then "20" else secs
+    let first := if method == "auto" then (if inits then "sat" else "induct") else method
+    let firstSecs := if method == "auto" && first == "induct" then "20" else secs
     let r1 ← runYosys first m.name dir firstSecs ice
     let retry := match r1 with
-      | .ok o => method == "auto" && o.exitCode != 0
+      | .ok o => method == "auto" && first == "induct" && o.exitCode != 0
       | .error _ => false
     let used := if retry then "sat" else first
     let r ← if retry then runYosys "sat" m.name dir secs ice else pure r1

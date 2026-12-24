@@ -64,6 +64,12 @@ if have yosys; then
       echo "FAIL a broken netlist passed equiv --method $m"; fail=1
     else echo "ok   a broken netlist is refuted (equiv --method $m)"; fi
   done
+  # a netlist whose register starts elsewhere: the LFSR with one initial value flipped
+  python3 -c "import sys; s=open(sys.argv[1]).read(); open(sys.argv[2],'w').write(s.replace('\"init\": \"1\"','\"init\": \"0\"',1))" \
+    "$out/lfsr.json" "$out/lfsr_bad.json"
+  if bin/leeda equiv --gate "$out/lfsr_bad.json" examples/lfsr.lee > "$out/bad_init.log" 2>&1; then
+    echo "FAIL a netlist with a wrong initial value passed equiv"; fail=1
+  else echo "ok   a wrong initial value is refuted (equiv)"; fi
 fi
 # the web UI's server (web/serve.py) through its API
 if python3 web/test.py 2> "$out/web.log"; then :; else fail=1; tail -5 "$out/web.log"; fi

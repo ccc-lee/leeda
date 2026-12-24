@@ -338,7 +338,9 @@ def packedWith (c : Carry) (l : Lut) : Bool :=
 
 /-- Maps the netlist; `byDepth`: least LUT depth first, else least area;
 `carry`: adders on `SB_CARRY` chains. -/
-def mapWith (byDepth : Bool) (n0 : Netlist) (carry : Bool) : Mapped :=
+def mapWith (byDepth : Bool) (nIn : Netlist) (carry : Bool) : Mapped :=
+  -- iCE40 flip-flops power up at 0
+  let n0 := nIn.zeroInits
   let live := n0.live
   let r := rstId n0
   let ffr := (List.range n0.nodes.size).foldl (fun (acc : List Ff × Netlist) i =>

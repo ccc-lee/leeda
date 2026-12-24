@@ -87,6 +87,7 @@ leeda/
 | v0.8 | FPGA 品質：正反器分類成 `SB_DFF`/`SB_DFFE`/`SB_DFFSR`/`SB_DFFSS`/`SB_DFFESR`/`SB_DFFESS`，吸收保持多工與同步重置邏輯（`SB_DFFESR` 只在致能時重置，所以致能改成 `e ∨ rst`，每個暫存器共用一個 LUT）；cut 選擇加上 area flow（`--area`；預設深度優先、面積次之）；equiv 的 iCE40 元件模型照 Lattice 語意。LUT 數（leeda / yosys `synth_ice40`）：counter 14 / 12+6 carry、fifo 45 / 44+1、alu 82 / 77+15、gcd 116 / 92+16、mac 222 / 191+11、shifter 85 / 82 | ✅ |
 | v0.9 | `SB_CARRY` 進位鏈：在網表裡辨認 `Gates.addc` 的全加器進位（`a·b + ci·(a⊕b)`），鏈首的常數進位也接上；每個進位的和位元強制成自己的 LUT（輸入 `I1=a, I2=b, I3=CI`，nextpnr 才會把它和進位裝進同一個邏輯單元），反相器被和位元吸收時改切在反相器輸出上；只用到進位輸出的比較器不值得（每位元多一個反相器和一個單元），兩趟對映後丟掉沒配對的進位；`--no-carry`。HX8K 結果（LC / MHz，leeda 對 yosys `synth_ice40`）：mac 181/173 對 193/139、fifo 79/211 對 80/227、counter 16/287 對 15/365、gcd 123/109 對 96/120（無進位時 118/56）| ✅ |
 | v0.11 | 致能取自 `select` 鏈：`mux(s₁, v₁, mux(s₂, v₂, … q))` 在所有 `sᵢ` 為 0 時保持，改成致能 `s₁ ∨ s₂ ∨ …`、資料去掉最後一層保持；gcd 的 x、y 因此用上 `SB_DFFESR`，HX8K 上 123 → 94 LC（yosys 96）、91 MHz。LC 數與 yosys `synth_ice40` 相比（leeda/yosys）：counter 16/15、fifo 78/80、gcd 94/96、mac 181/193、alu 90/81（純組合的 alu 進位鏈多用了幾個 LC）| ✅ |
+| v0.11a | 初值：Verilog 與網表 JSON 帶上暫存器初值（`reg q = …`、`init` 屬性）；iCE40 正反器上電為 0，所以初值為 1 的位元反相儲存（反相推進 mux／and／or，保留致能與重置結構）；`equiv` 的 `equiv_induct` 只證歸納步、假設暫存器起點相同，有非零初值時 `auto` 直接用會檢查起點的 `sat -tempinduct`。新範例 `lfsr`（種子 0xACE1）；test.sh 確認初值錯的網表會被駁回 | ✅ |
 | v0.12 | 區塊 RAM（`SB_RAM40_4K`）：DSL 的 `mem` 對映到 BRAM；IO（`SB_IO`）、時脈 | ⬜ |
 | v0.13 | iCEBreaker 範例（blinky、UART），時序報告；自己的佈局繞線（仿 rueda 的退火 + PathFinder）是長期項目 | ⬜ |
 

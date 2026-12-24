@@ -92,7 +92,9 @@ def module (m : Module) : String :=
   let ports := ["input clk", "input rst"] ++
     m.inputs.map (fun p => "input " ++ range p.width ++ ident p.name) ++
     m.outputs.map (fun o => "output " ++ range o.2.width ++ ident o.1)
-  let regDecls := m.regs.map (fun r => "  reg " ++ range r.width ++ ident r.name ++ ";")
+  -- the initial value too: a register starts at `init` (the FPGA flows keep it)
+  let regDecls := m.regs.map (fun r => "  reg " ++ range r.width ++ ident r.name ++
+    (if r.init == 0 then "" else " = " ++ constText r.width r.init) ++ ";")
   -- wires
   let o1 := m.wires.foldl (fun (o : Out) w =>
       let r := emit w.2 o

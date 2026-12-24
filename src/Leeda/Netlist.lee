@@ -147,4 +147,63 @@ def Netlist.prune (n : Netlist) : Netlist :=
 
 def Netlist.cellCount (n : Netlist) : Nat := n.stats.foldl (fun a p => a + p.2) 0
 
+/-- `¬x`, pushed through muxes, ands and ors (`fuel` levels) so that the
+structure flip-flop mapping looks for (resets, enables) survives. -/
+def Netlist.negate (n : Netlist) : Nat → Nat → Nat × Netlist
+  | 0, x => n.mkNot x
+  | fuel + 1, x =>
+    match n.node x with
+    | .mux s a b =>
+      let na := n.negate fuel a
+      let nb := na.2.negate fuel b
+      nb.2.mkMux s na.1 nb.1
+    | .or a b =>
+      let na := n.negate fuel a
+      let nb := na.2.negate fuel b
+      nb.2.mkAnd na.1 nb.1
+    | .and a b =>
+      let na := n.negate fuel a
+      let nb := na.2.negate fuel b
+      nb.2.mkOr na.1 nb.1
+    | _ => n.mkNot x
+
+/-- One node of `zeroInits`' rebuild. -/
+def zeroInitStep (n : Netlist) (acc : Netlist × HashMap Nat Nat × List (Nat × Nat × Bool)) (i : Nat) :
+    Netlist × HashMap Nat Nat × List (Nat × Nat × Bool) :=
+  let nl := acc.1
+  let ren := acc.2.1
+  let rn := fun (x : Nat) => ren.getD x x
+  let put := fun (r : Nat × Netlist) => (r.2, ren.insert i r.1, acc.2.2)
+  match n.node i with
+  | .const _ => acc
+  | .input p b => put (nl.push (.input p b))
+  | .not a => put (nl.mkNot (rn a))
+  | .and a b => put (nl.mkAnd (rn a) (rn b))
+  | .or a b => put (nl.mkOr (rn a) (rn b))
+  | .xor a b => put (nl.mkXor (rn a) (rn b))
+  | .mux s a b => put (nl.mkMux (rn s) (rn a) (rn b))
+  | .dff nm b ini d =>
+    let q := nl.push (.dff nm b false 0)
+    if ini then
+      let nq := q.2.mkNot q.1
+      (nq.2, ren.insert i nq.1, (q.1, d, true) :: acc.2.2)
+    else (q.2, ren.insert i q.1, (q.1, d, false) :: acc.2.2)
+
+/-- The same circuit with every flip-flop starting at 0, as FPGA flip-flops
+power up: one that starts at 1 stores its value inverted (an inverter on
+its input and on its output). -/
+def Netlist.zeroInits (n : Netlist) : Netlist :=
+  let r := (List.range n.nodes.size).foldl (zeroInitStep n)
+    ({ Netlist.empty n.name with inputs := [] }, HashMap.empty, [])
+  let ren := r.2.1
+  let rn := fun (x : Nat) => ren.getD x x
+  let nl := r.2.2.foldl (fun (nl : Netlist) f =>
+    let d := rn f.2.1
+    let dv := if f.2.2 then nl.negate 3 d else (d, nl)
+    match dv.2.node f.1 with
+    | .dff nm b _ _ => { dv.2 with nodes := dv.2.nodes.set! f.1 (.dff nm b false dv.1) }
+    | _ => dv.2) r.1
+  let rl := fun (l : List (String × List Nat)) => l.map (fun p => (p.1, p.2.map rn))
+  { nl with inputs := rl n.inputs, outputs := rl n.outputs, names := rl n.names }
+
 end Leeda

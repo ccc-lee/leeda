@@ -48,8 +48,14 @@ def json (n : Netlist) : String :=
     if live.contains i then cellOf clk i (n.node i) else none)
   let portNames := ["clk"] ++ n.inputs.map (fun p => p.1) ++ n.outputs.map (fun p => p.1)
   let named := n.names.filter (fun p => !portNames.contains p.1 && p.2.all (fun b => live.contains b || b < 2))
+  -- flip-flops that start at 1 (yosys reads `init` as the initial value)
+  let ones := (List.range n.nodes.size).filter (fun i => live.contains i && (match n.node i with
+    | .dff _ _ ini _ => ini
+    | _ => false))
+  let inits := ones.map (fun i => "        " ++ jstr ("$init$" ++ toString i) ++ ": {\"hide_name\": 1, \"bits\": " ++
+    bitsJ [i] ++ ", \"attributes\": {\"init\": \"1\"}}")
   let nets := [netJ "clk" [clk]] ++ n.inputs.map (fun p => netJ p.1 p.2) ++
-    n.outputs.map (fun p => netJ p.1 p.2) ++ named.map (fun p => netJ p.1 p.2)
+    n.outputs.map (fun p => netJ p.1 p.2) ++ named.map (fun p => netJ p.1 p.2) ++ inits
   "{\n  \"creator\": \"leeda\",\n  \"modules\": {\n    " ++ jstr n.name ++ ": {\n" ++
   "      \"attributes\": {\"top\": \"00000000000000000000000000000001\"},\n" ++
   "      \"ports\": {\n" ++ ",\n".intercalate ports ++ "\n      },\n" ++
@@ -81,7 +87,8 @@ def verilog (n : Netlist) : String :=
     | .or a b => some ("  wire n" ++ toString i ++ " = " ++ sigV a ++ " | " ++ sigV b ++ ";")
     | .xor a b => some ("  wire n" ++ toString i ++ " = " ++ sigV a ++ " ^ " ++ sigV b ++ ";")
     | .mux s a b => some ("  wire n" ++ toString i ++ " = " ++ sigV s ++ " ? " ++ sigV a ++ " : " ++ sigV b ++ ";")
-    | .dff _ _ _ d => some ("  reg n" ++ toString i ++ ";\n  always @(posedge clk) n" ++ toString i ++ " <= " ++ sigV d ++ ";")
+    | .dff _ _ ini d => some ("  reg n" ++ toString i ++ (if ini then " = 1'b1" else "") ++ ";\n  always @(posedge clk) n" ++
+        toString i ++ " <= " ++ sigV d ++ ";")
     | .const _ => none)
   let outs := n.outputs.map (fun p => "  assign " ++ Verilog.ident p.1 ++ " = " ++ catV p.2 ++ ";")
   let portNames := n.inputs.map (fun p => p.1) ++ n.outputs.map (fun p => p.1)
