@@ -66,7 +66,7 @@ def dirText (dir : String) : IO String := do
 
 /-- Runs `lee` with `LEE_PATH` set; stderr has the generated file's name replaced by the design's. -/
 def leeCall (lee lp dfile file : String) (args : List String) : IO (Option IO.Process.Output) := do
-  match ← IO.Process.output { cmd := "env", args := ["LEE_PATH=" ++ lp, lee] ++ args } with
+  match ← IO.Process.output { cmd := lee, args := args, env := #[("LEE_PATH", some lp)] } with
   | .error e =>
     IO.eprintln ("leeda: cannot run " ++ lee ++ ": " ++ toString e)
     return none

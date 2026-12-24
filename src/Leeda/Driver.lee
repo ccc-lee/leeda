@@ -241,9 +241,11 @@ def equivScript (method top dir : String) (cells : Bool) : String :=
 def runYosys (method top dir secs : String) (cells : Bool) : IO (Except IO.Error IO.Process.Output) := do
   let script := Path.join dir ("equiv_" ++ method ++ ".ys")
   IO.writeFile script (equivScript method top dir cells)
-  IO.Process.output { cmd := "sh", args := ["-c",
-    "if command -v timeout >/dev/null; then exec timeout " ++ secs ++ " yosys -q -s \"$0\"; else exec yosys -q -s \"$0\"; fi",
-    script] }
+  match ← IO.Process.output { cmd := "yosys", args := ["-q", "-s", script],
+      timeoutMs := some ((secs.toNat?.getD 120) * 1000) } with
+  | .error e => return .error e
+  -- killed at the time limit (137): report it as a timeout
+  | .ok o => return .ok (if o.exitCode == 137 then { o with exitCode := 124 } else o)
 
 def methodName (m : String) : String :=
   if m == "sat" then "yosys sat -tempinduct" else "yosys equiv_induct"
