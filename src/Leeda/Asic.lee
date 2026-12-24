@@ -242,6 +242,14 @@ def map (cells : List Liberty.Cell) (n0 : Netlist) : Except String Mapped :=
       .ok { net := n, insts := insts, ffs := ffs, ffCell := ffCell, area := area }
 
 /-- `12345678` (10⁻⁴ µm²) as `1234.5678`. -/
+/-- The mapping with the least area among the netlists' (`Synth.variants`). -/
+def mapBest (cells : List Liberty.Cell) (ns : List Netlist) : Except String Mapped :=
+  ns.foldl (fun (b : Except String Mapped) n =>
+    match b, map cells n with
+    | .ok x, .ok y => if y.area < x.area then .ok y else .ok x
+    | .error _, r => r
+    | r, .error _ => r) (.error "no netlist")
+
 def areaText (a : Nat) : String :=
   toString (a / 10000) ++ "." ++ String.leftpad 4 '0' (toString (a % 10000))
 

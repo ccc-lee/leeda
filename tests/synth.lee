@@ -52,3 +52,14 @@ def cntTest : Test := Test.build "cnt" cnt do
 -- expect: true
 #eval (GateSim.run (Synth.synth cnt) cntTest).1
 -- expect: ["0 q_out 5", "2 q_out 3", "6 q_out 7"]
+
+-- add / sub under a select share one adder (Gates.addsub), and the result agrees with the IR
+def addSub : Module := Module.build "addsub" do
+  let a ← input "a" 8
+  let b ← input "b" 8
+  let op ← input "op" 2
+  output "y" (select [(op === 0, a + b), (op === 1, a - b)] (a &&& b))
+
+#eval (decide ((Synth.synthWith true addSub).prune.cellCount < (Synth.synthWith false addSub).prune.cellCount),
+       (Synth.variants addSub).length)
+-- expect: (true, 2)

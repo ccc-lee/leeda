@@ -15,3 +15,13 @@ theorem add8 (a b : List Bool) (ha : a.length = 8) (hb : b.length = 8) :
   have e := Leeda.Proof.add_eval a b (by rw [ha, hb])
   rw [ha] at e
   exact e
+
+-- The adder shared by `a + b` and `a - b` under a select (v0.13a): 13 - 6 and 13 + 6 on 4 bits.
+#eval (Hdl.val (Gates.addsub [true, false, true, true] [false, true, true, false] true ()).1,
+       Hdl.val (Gates.addsub [true, false, true, true] [false, true, true, false] false ()).1)
+-- expect: (7, 3)
+
+example (a b : List Bool) (t : Bool) (h : a.length = b.length) :
+    Hdl.val (Gates.addsub a b t ()).1 =
+      if t then (Hdl.val a + 2 ^ a.length - Hdl.val b) % 2 ^ a.length else (Hdl.val a + Hdl.val b) % 2 ^ a.length :=
+  Leeda.Proof.addsub_eval a b t h

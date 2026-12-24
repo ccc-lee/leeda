@@ -196,6 +196,49 @@ theorem ult_eval (a b : List Bool) (h : a.length = b.length) :
   · intro hlt
     exact c.2 (by omega)
 
+/-- xor with 0 keeps the bits. -/
+theorem xorAll_false : (xs : List Bool) → (u : Unit) → (Gates.xorAll false xs u).1 = xs
+    unfolding Gates.xorAll
+  | [], _ => rfl
+  | x :: xs, u => by
+    have ih := xorAll_false xs u
+    show (x != false) :: (Gates.xorAll false xs u).1 = x :: xs
+    rw [ih]
+    cases x <;> rfl
+
+/-- xor with 1 inverts them. -/
+theorem xorAll_true : (xs : List Bool) → (u : Unit) → (Gates.xorAll true xs u).1 = (notB xs).1
+    unfolding Gates.xorAll Gates.notN
+  | [], _ => rfl
+  | x :: xs, u => by
+    have ih := xorAll_true xs u
+    show (x != true) :: (Gates.xorAll true xs u).1 = (!x) :: (notB xs).1
+    rw [ih]
+    cases x <;> rfl
+
+/-- The shared adder adds when `t` is 0 … -/
+theorem addsub_false (a b : List Bool) :
+    (Gates.addsub a b false ()).1 = (addcB a b false).1 unfolding Gates.addsub := by
+  show (Gates.addc a (Gates.xorAll false b ()).1 false (Gates.xorAll false b ()).2).1 = (addcB a b false).1
+  rw [addc_unit, xorAll_false]
+
+/-- … and subtracts when it is 1. -/
+theorem addsub_true (a b : List Bool) :
+    (Gates.addsub a b true ()).1 = (subB a b).1 unfolding Gates.addsub Gates.subc := by
+  show (Gates.addc a (Gates.xorAll true b ()).1 true (Gates.xorAll true b ()).2).1
+    = (Gates.addc a (notB b).1 true (notB b).2).1
+  rw [addc_unit, xorAll_true, addc_unit a (notB b).1 true (notB b).2]
+
+/-- The adder synthesis shares between `a + b` and `a - b` computes either. -/
+theorem addsub_eval (a b : List Bool) (t : Bool) (h : a.length = b.length) :
+    val (Gates.addsub a b t ()).1 =
+      if t then (val a + 2 ^ a.length - val b) % 2 ^ a.length else (val a + val b) % 2 ^ a.length := by
+  cases t
+  · rw [addsub_false]
+    exact add_eval a b h
+  · rw [addsub_true]
+    exact sub_eval a b h
+
 theorem orAll_cons (z : Bool) (zs : List Bool) (u : Unit) :
     (Gates.orAll (z :: zs) u).1 = (z || (Gates.orAll zs u).1) unfolding Gates.orAll := rfl
 

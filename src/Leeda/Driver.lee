@@ -193,8 +193,8 @@ def loadLib (args : List String) : IO (Option (String × List Liberty.Cell)) := 
       return none
     return some (p, cells)
 
-def asicOf (cells : List Liberty.Cell) (n : Netlist) : Option Asic.Mapped :=
-  match Asic.map cells n with
+def asicOf (cells : List Liberty.Cell) (m : Module) : Option Asic.Mapped :=
+  match Asic.mapBest cells (Synth.variants m) with
   | .ok x => some x
   | .error _ => none
 
@@ -217,8 +217,9 @@ def cmdGatesim (tests : List (String × Test)) (args : List String) : IO Nat := 
       failed := failed + 1
     else
       let n0 := Synth.synth t.top
-      let am : Option Asic.Mapped := if asic then asicOf cells n0 else none
-      let n := if flag ["ice40"] args then (Ice40.map n0).toNetlist else
+      let am : Option Asic.Mapped := if asic then asicOf cells t.top else none
+      let im := Ice40.mapBest true (Synth.variants t.top) true
+      let n := if flag ["ice40"] args then im.toNetlist else
         match am with
         | some x => x.toNetlist
         | none => n0
@@ -227,7 +228,7 @@ def cmdGatesim (tests : List (String × Test)) (args : List String) : IO Nat := 
         for l in r.1 do
           IO.println l
       if r.2.isEmpty then
-        let lutText := "the iCE40 LUT netlist (" ++ toString (Ice40.map n0).luts.length ++ " LUTs)"
+        let lutText := "the iCE40 LUT netlist (" ++ toString im.luts.length ++ " LUTs)"
         let gateText := "the netlist (" ++ toString n.prune.cellCount ++ " cells)"
         let cellText := match am with
           | some x => "the SKY130 netlist (" ++ toString (x.insts.length + x.ffs.length) ++ " cells)"
@@ -314,7 +315,7 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
     if asic && libInfo.isNone then return 2
     let lib := (libInfo.map (fun p => p.1)).getD ""
     let asicMap : Option Asic.Mapped := match libInfo with
-      | some p => asicOf p.2 n
+      | some p => asicOf p.2 m
       | none => none
     if asic && asicMap.isNone then
       IO.eprintln "leeda equiv: the design does not map to the library's cells"
@@ -326,7 +327,7 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
       let _ ← IO.Process.output { cmd := "cp", args := [g, Path.join dir "gate.json"] }
     | none =>
       if ice then
-        IO.writeFile (Path.join dir "gate.json") (Ice40.map n).json
+        IO.writeFile (Path.join dir "gate.json") (Ice40.mapBest true (Synth.variants m) true).json
       else if asic then IO.writeFile (Path.join dir "gate.v") ((asicMap.map (fun am => am.verilog)).getD "")
       else IO.writeFile (Path.join dir "gate.json") (Yosys.json n)
     if ice then IO.writeFile (Path.join dir "cells.v") ice40Cells
@@ -360,7 +361,7 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
       return 2
     | .ok o =>
       if o.exitCode == 0 then
-        let iceText := "iCE40 mapping (" ++ toString (Ice40.map n).luts.length ++ " LUTs)"
+        let iceText := "iCE40 mapping (" ++ toString (Ice40.mapBest true (Synth.variants m) true).luts.length ++ " LUTs)"
         let netText := "netlist (" ++ toString n.prune.cellCount ++ " cells)"
         let asicText := match asicMap with
           | some am => "SKY130 mapping (" ++ toString (am.insts.length + am.ffs.length) ++ " cells)"
@@ -386,7 +387,7 @@ def cmdAsic (mods : List (String × Module)) (args : List String) : IO Nat := do
     match ← loadLib args with
     | none => return 2
     | some (path, cells) =>
-      match Asic.map cells (Synth.synth m) with
+      match Asic.mapBest cells (Synth.variants m) with
       | .error e =>
         IO.eprintln ("leeda asic: " ++ e)
         return 1
@@ -408,7 +409,7 @@ def cmdSta (mods : List (String × Module)) (args : List String) : IO Nat := do
     match ← loadLib args with
     | none => return 2
     | some (_, cells) =>
-      match Asic.map cells (Synth.synth m) with
+      match Asic.mapBest cells (Synth.variants m) with
       | .error e =>
         IO.eprintln ("leeda sta: " ++ e)
         return 1
@@ -439,8 +440,7 @@ def cmdFpga (mods : List (String × Module)) (args : List String) : IO Nat := do
   match ← checkedTop "fpga" mods args with
   | none => return 1
   | some m =>
-    let n := Synth.synth m
-    let mp := Ice40.mapWith (!flag ["--area"] args) n (!flag ["--no-carry"] args)
+    let mp := Ice40.mapBest (!flag ["--area"] args) (Synth.variants m) (!flag ["--no-carry"] args)
     let cellNames := (mp.ffs.map (fun f => f.cell)).eraseDups
     let ffText := ", ".intercalate (cellNames.map (fun c =>
       toString (mp.ffs.filter (fun f => f.cell == c)).length ++ " " ++ c))

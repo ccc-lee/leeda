@@ -76,6 +76,7 @@ leeda/
 | v0.4 | 原生執行：每個子指令預設以 `lee build` 編成原生程式（以設計檔、leeda 原始碼、同目錄 `.lee` 檔與 lee 版本的雜湊快取在 `build/cache/`），`gcd` 的 gatesim 從 26 秒降到 0.5 秒；`--vm` 改回 VM。DSL：`sext`、`shlV`/`shrV`/`sraV`（桶形位移器）、`switch`、`Mem`（暫存器檔，`read`/`write`）；範例 `fifo`、`shifter`、`shiftreg`（以遞迴產生的 n 級移位暫存器） | ✅ |
 | v0.5 | 運算子層證明（`Leeda.Proof.Arith`，kernel 檢查）：合成的算術電路改寫成對閘代數 `Leeda.Gates` 泛型（`Netlist` 上建節點、`Bool` 上計算），所以證明的就是合成實際執行的定義。已證：`addc_spec`、`add_eval`（= `Expr.eval` 的 `+`）、`sub_eval`、`sub_carry_le`、`ult_eval`、`eq_eval`、`val_inj`，以及連到 IR 的 `blast_add`/`blast_sub`。尚未證：乘法、有號比較、`Netlist.mk…` 的常數折疊與結構雜湊（目前由 gatesim 與 yosys 等價檢查把關）| ✅ |
 | v0.6 | `leeda prove`：對具體設計產生 Lee 定理檔，`bv_decide` 證明網表一步 = RTL 一步。**暫停（等 Lee）**：實驗中把網表寫成 `let` 鏈，`bv_decide` 會把共用的節點展開，6 位元漣波加法器超過 5 分鐘，16 位元被記憶體耗盡殺掉；需要 `bv_decide` 保留 `let` 共用（DAG），見 lee-requests #10 | ⏸ |
+| v0.13a | 運算共享：`select` 在同一對運算元的 `a + b` 與 `a - b` 之間選擇時，合成一個加法器 `a + (b ⊕ t) + t`（`Gates.addsub`，`addsub_eval` 證明它在 t=0 時加、t=1 時減）。共享不一定划算（`a < b` 原本借用減法器的進位鏈，共享後要另建），所以合成兩種網表（`Synth.variants`），iCE40 取 LUT 少者、SKY130 取面積小者、通用網表取閘數少者。alu iCE40：83 → 74 LUT（yosys 81）| ✅ |
 | v0.16 | 網表最佳化（重寫規則、常數暫存器、重複暫存器合併），每個最佳化都以 `equiv` 驗證；與 yosys `synth` 的元件數比較 | ⬜ |
 | v0.17 | 設計性質：DSL 裡的 `assert`，模擬時檢查；以 `mealy_invariant` 或 yosys `sat -tempinduct` 證明 | ⬜ |
 

@@ -54,6 +54,19 @@ def xorN : List β → List β → σ → List β × σ
     (r.1 :: rest.1, rest.2)
   | _, _, s => ([], s)
 
+/-- Every bit xored with `t`. -/
+def xorAll (t : β) : List β → σ → List β × σ
+  | [], s => ([], s)
+  | x :: xs, s =>
+    let r := Gates.gxor s x t
+    let rest := xorAll t xs r.2
+    (r.1 :: rest.1, rest.2)
+
+/-- `a + b` when `t` is 0, `a - b` when it is 1: one adder, `a + (b ⊕ t) + t`. -/
+def addsub (a b : List β) (t : β) (s : σ) : List β × β × σ :=
+  let bx := xorAll t b s
+  addc a bx.1 t bx.2
+
 /-- Or of all bits (0 for none). -/
 def orAll : List β → σ → β × σ
   | [], s => (Gates.lit (σ := σ) false, s)

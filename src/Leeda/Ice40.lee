@@ -380,6 +380,11 @@ def mapWith (byDepth : Bool) (nIn : Netlist) (carry : Bool) : Mapped :=
 
 def map (n : Netlist) : Mapped := mapWith true n true
 
+/-- The mapping with the fewest logic cells among the netlists' (`Synth.variants`). -/
+def mapBest (byDepth : Bool) (ns : List Netlist) (carry : Bool) : Mapped :=
+  let ms := ns.map (fun n => mapWith byDepth n carry)
+  ms.foldl (fun (b : Mapped) x => if x.luts.length < b.luts.length then x else b) (ms.headD (mapWith byDepth (Netlist.empty "") carry))
+
 def Mapped.dffs (m : Mapped) : List Ff := m.ffs
 
 -- ---- back to gates (for gatesim ice40) ----

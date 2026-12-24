@@ -68,74 +68,115 @@ def mulBits (a b : Bits) (n : Netlist) : Bits × Netlist :=
   r
 
 /-- The bits of `e` (least significant first); `env` holds the named signals' bits. -/
-def blast (env : HashMap String Bits) : Expr → Netlist → Bits × Netlist
+def blast (share : Bool) (env : HashMap String Bits) : Expr → Netlist → Bits × Netlist
   | .const w v, n => (constBits w v, n)
   | .ref name w, n => ((env.getD name (List.replicate w 0)), n)
-  | .not a, n => let ra := blast env a n; notN ra.1 ra.2
-  | .and a b, n => let ra := blast env a n; let rb := blast env b ra.2; zip2 Netlist.mkAnd ra.1 rb.1 rb.2
-  | .or a b, n => let ra := blast env a n; let rb := blast env b ra.2; zip2 Netlist.mkOr ra.1 rb.1 rb.2
-  | .xor a b, n => let ra := blast env a n; let rb := blast env b ra.2; zip2 Netlist.mkXor ra.1 rb.1 rb.2
+  | .not a, n => let ra := blast share env a n; notN ra.1 ra.2
+  | .and a b, n => let ra := blast share env a n; let rb := blast share env b ra.2; zip2 Netlist.mkAnd ra.1 rb.1 rb.2
+  | .or a b, n => let ra := blast share env a n; let rb := blast share env b ra.2; zip2 Netlist.mkOr ra.1 rb.1 rb.2
+  | .xor a b, n => let ra := blast share env a n; let rb := blast share env b ra.2; zip2 Netlist.mkXor ra.1 rb.1 rb.2
   | .add a b, n =>
-    let ra := blast env a n
-    let rb := blast env b ra.2
+    let ra := blast share env a n
+    let rb := blast share env b ra.2
     let s := addc ra.1 rb.1 0 rb.2
     (s.1, s.2.2)
   | .sub a b, n =>
-    let ra := blast env a n
-    let rb := blast env b ra.2
+    let ra := blast share env a n
+    let rb := blast share env b ra.2
     let s := subc ra.1 rb.1 rb.2
     (s.1, s.2.2)
   | .mul a b, n =>
-    let ra := blast env a n
-    let rb := blast env b ra.2
+    let ra := blast share env a n
+    let rb := blast share env b ra.2
     mulBits ra.1 rb.1 rb.2
   | .eq a b, n =>
-    let ra := blast env a n
-    let rb := blast env b ra.2
+    let ra := blast share env a n
+    let rb := blast share env b ra.2
     let r := eqBits ra.1 rb.1 rb.2
     ([r.1], r.2)
   | .ult a b, n =>
-    let ra := blast env a n
-    let rb := blast env b ra.2
+    let ra := blast share env a n
+    let rb := blast share env b ra.2
     let r := ultBits ra.1 rb.1 rb.2
     ([r.1], r.2)
   | .slt a b, n =>
-    let ra := blast env a n
-    let rb := blast env b ra.2
+    let ra := blast share env a n
+    let rb := blast share env b ra.2
     let fa := flipTop ra.1 rb.2
     let fb := flipTop rb.1 fa.2
     let r := ultBits fa.1 fb.1 fb.2
     ([r.1], r.2)
+  | .mux s1 (.add a b) (.mux s2 (.sub c d) rest), n =>
+    -- one adder for both arms (`Gates.addsub`, proved in `Leeda.Proof.Arith`)
+    let rs1 := blast share env s1 n
+    let rs2 := blast share env s2 rs1.2
+    let ra := blast share env a rs2.2
+    let rb := blast share env b ra.2
+    let rc := blast share env c rb.2
+    let rd := blast share env d rc.2
+    let rr := blast share env rest rd.2
+    let s1b := rs1.1.headD 0
+    let s2b := rs2.1.headD 0
+    if share && a == c && b == d then
+      let t := rr.2.mkNot s1b
+      let sum := Gates.addsub ra.1 rb.1 t.1 t.2
+      let sel := sum.2.2.mkOr s1b s2b
+      zip2 (fun m x y => m.mkMux sel.1 x y) sum.1 rr.1 sel.2
+    else
+      let add := addc ra.1 rb.1 0 rr.2
+      let sub := subc rc.1 rd.1 add.2.2
+      let inner := zip2 (fun m x y => m.mkMux s2b x y) sub.1 rr.1 sub.2.2
+      zip2 (fun m x y => m.mkMux s1b x y) add.1 inner.1 inner.2
+  | .mux s1 (.sub a b) (.mux s2 (.add c d) rest), n =>
+    let rs1 := blast share env s1 n
+    let rs2 := blast share env s2 rs1.2
+    let ra := blast share env a rs2.2
+    let rb := blast share env b ra.2
+    let rc := blast share env c rb.2
+    let rd := blast share env d rc.2
+    let rr := blast share env rest rd.2
+    let s1b := rs1.1.headD 0
+    let s2b := rs2.1.headD 0
+    if share && a == c && b == d then
+      let sum := Gates.addsub ra.1 rb.1 s1b rr.2
+      let sel := sum.2.2.mkOr s1b s2b
+      zip2 (fun m x y => m.mkMux sel.1 x y) sum.1 rr.1 sel.2
+    else
+      let sub := subc ra.1 rb.1 rr.2
+      let add := addc rc.1 rd.1 0 sub.2.2
+      let inner := zip2 (fun m x y => m.mkMux s2b x y) add.1 rr.1 add.2.2
+      zip2 (fun m x y => m.mkMux s1b x y) sub.1 inner.1 inner.2
   | .mux s a b, n =>
-    let rs := blast env s n
-    let ra := blast env a rs.2
-    let rb := blast env b ra.2
+    let rs := blast share env s n
+    let ra := blast share env a rs.2
+    let rb := blast share env b ra.2
     let sel := rs.1.headD 0
     zip2 (fun m x y => m.mkMux sel x y) ra.1 rb.1 rb.2
   | .concat h l, n =>
-    let rh := blast env h n
-    let rl := blast env l rh.2
+    let rh := blast share env h n
+    let rl := blast share env l rh.2
     (rl.1 ++ rh.1, rl.2)
   | .slice a lo w, n =>
-    let ra := blast env a n
+    let ra := blast share env a n
     (((ra.1.drop lo).take w) ++ List.replicate (w - (ra.1.length - lo)) 0, ra.2)
   | .shl a k, n =>
-    let ra := blast env a n
+    let ra := blast share env a n
     ((List.replicate k 0 ++ ra.1).take ra.1.length, ra.2)
   | .shr a k, n =>
-    let ra := blast env a n
+    let ra := blast share env a n
     (ra.1.drop k ++ List.replicate (Nat.min k ra.1.length) 0, ra.2)
-  | .redOr a, n => let ra := blast env a n; let r := reduce Netlist.mkOr 0 ra.1 ra.2; ([r.1], r.2)
-  | .redAnd a, n => let ra := blast env a n; let r := reduce Netlist.mkAnd 1 ra.1 ra.2; ([r.1], r.2)
-  | .redXor a, n => let ra := blast env a n; let r := reduce Netlist.mkXor 0 ra.1 ra.2; ([r.1], r.2)
+  | .redOr a, n => let ra := blast share env a n; let r := reduce Netlist.mkOr 0 ra.1 ra.2; ([r.1], r.2)
+  | .redAnd a, n => let ra := blast share env a n; let r := reduce Netlist.mkAnd 1 ra.1 ra.2; ([r.1], r.2)
+  | .redXor a, n => let ra := blast share env a n; let r := reduce Netlist.mkXor 0 ra.1 ra.2; ([r.1], r.2)
 
 /-- Input port `name`'s nodes. -/
 def addInput (p : Port) (n : Netlist) : Bits × Netlist :=
   let r := mapN (fun (i : Nat) m => m.push (.input p.name i)) (List.range p.width) n
   (r.1, { r.2 with inputs := r.2.inputs ++ [(p.name, r.1)] })
 
-/-- The netlist of a module (assumed well formed: `Module.problems` is empty). -/
-def synth (m : Module) : Netlist :=
+/-- The netlist of a module (assumed well formed: `Module.problems` is empty).
+With `share`, a select between `a + b` and `a - b` builds one adder. -/
+def synthWith (share : Bool) (m : Module) : Netlist :=
   let n0 := Netlist.empty m.name
   -- inputs, then the reset
   let s1 := m.inputs.foldl (fun (acc : HashMap String Bits × Netlist) p =>
@@ -150,17 +191,17 @@ def synth (m : Module) : Netlist :=
       (acc.1.insert reg.name r.1, { r.2 with names := r.2.names ++ [(reg.name, r.1)] })) (s1.1, n1)
   -- wires in order
   let s3 := m.wires.foldl (fun (acc : HashMap String Bits × Netlist) w =>
-      let r := blast acc.1 w.2 acc.2
+      let r := blast share acc.1 w.2 acc.2
       let keep := if w.1.startsWith "_" then r.2.names else r.2.names ++ [(w.1, r.1)]
       (acc.1.insert w.1 r.1, { r.2 with names := keep })) s2
   let env := s3.1
   -- outputs
   let n3 := m.outputs.foldl (fun (nl : Netlist) o =>
-      let r := blast env o.2 nl
+      let r := blast share env o.2 nl
       { r.2 with outputs := r.2.outputs ++ [(o.1, r.1)] }) s3.2
   -- next values: d = rst ? init : next
   m.regs.foldl (fun (nl : Netlist) reg =>
-      let r := blast env reg.next nl
+      let r := blast share env reg.next nl
       let qs := env.getD reg.name []
       (List.zip (List.enum qs) r.1).foldl (fun (nl2 : Netlist) (p : (Nat × Nat) × Nat) =>
           let (ib, q) := p.1
@@ -168,6 +209,21 @@ def synth (m : Module) : Netlist :=
           let d := nl2.mkMux rst ini p.2
           { d.2 with nodes := d.2.nodes.set! q (.dff reg.name ib (bitOf reg.init ib) d.1) })
         r.2) n3
+
+/-- The netlists worth mapping: without and (when it changes anything) with
+add / sub sharing. Sharing saves an adder but can cost more than that, when
+comparisons of the same operands had shared the subtractor's carries; the
+mappers keep whichever maps smaller. -/
+def variants (m : Module) : List Netlist :=
+  let a := synthWith false m
+  let b := synthWith true m
+  if a.nodes.size == b.nodes.size then [a] else [a, b]
+
+/-- The smaller (in gates) of the two netlists. -/
+def synth (m : Module) : Netlist :=
+  match variants m with
+  | [a, b] => if b.prune.cellCount < a.prune.cellCount then b else a
+  | ns => ns.headD (synthWith false m)
 
 end Synth
 end Leeda
