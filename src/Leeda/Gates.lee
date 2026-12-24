@@ -1,0 +1,77 @@
+/-! The arithmetic circuits of synthesis, written once over a gate algebra
+that threads a state: on `Netlist` (state) and `Nat` (node ids) they build
+the netlist; on `Unit` and `Bool` they compute, and `Leeda.Proof.Arith`
+proves what they compute against `Nat` arithmetic. Bit lists are least
+significant bit first. -/
+
+namespace Leeda
+
+class Gates (σ : Type) (β : Type) where
+  lit : Bool → β
+  gnot : σ → β → β × σ
+  gand : σ → β → β → β × σ
+  gor : σ → β → β → β × σ
+  gxor : σ → β → β → β × σ
+
+instance : Gates Unit Bool := ⟨fun b => b, fun s a => (!a, s), fun s a b => (a && b, s),
+  fun s a b => (a || b, s), fun s a b => (a != b, s)⟩
+
+namespace Gates
+
+section
+variable {σ β : Type} [Gates σ β]
+
+/-- Ripple-carry addition with carry in: sum bits (as many as `xs`), carry out, state. -/
+def addc : List β → List β → β → σ → List β × β × σ
+  | x :: xs, y :: ys, c, s =>
+    let r1 := Gates.gxor s x y
+    let r2 := Gates.gxor r1.2 r1.1 c
+    let r3 := Gates.gand r2.2 x y
+    let r4 := Gates.gand r3.2 c r1.1
+    let r5 := Gates.gor r4.2 r3.1 r4.1
+    let rest := addc xs ys r5.1 r5.2
+    (r2.1 :: rest.1, rest.2.1, rest.2.2)
+  | _, _, c, s => ([], c, s)
+
+/-- Bitwise not. -/
+def notN : List β → σ → List β × σ
+  | [], s => ([], s)
+  | x :: xs, s =>
+    let r := Gates.gnot s x
+    let rest := notN xs r.2
+    (r.1 :: rest.1, rest.2)
+
+/-- `a - b` as `a + ~b + 1`; the carry out is 1 exactly when `a ≥ b`. -/
+def subc (a b : List β) (s : σ) : List β × β × σ :=
+  let nb := notN b s
+  addc a nb.1 (Gates.lit (σ := σ) true) nb.2
+
+/-- Bitwise xor of two lists. -/
+def xorN : List β → List β → σ → List β × σ
+  | x :: xs, y :: ys, s =>
+    let r := Gates.gxor s x y
+    let rest := xorN xs ys r.2
+    (r.1 :: rest.1, rest.2)
+  | _, _, s => ([], s)
+
+/-- Or of all bits (0 for none). -/
+def orAll : List β → σ → β × σ
+  | [], s => (Gates.lit (σ := σ) false, s)
+  | x :: xs, s =>
+    let r := orAll xs s
+    Gates.gor r.2 x r.1
+
+/-- `a = b`. -/
+def eqN (a b : List β) (s : σ) : β × σ :=
+  let x := xorN a b s
+  let o := orAll x.1 x.2
+  Gates.gnot o.2 o.1
+
+/-- `a < b`, unsigned: no carry out of `a - b`. -/
+def ultN (a b : List β) (s : σ) : β × σ :=
+  let r := subc a b s
+  Gates.gnot r.2.2 r.2.1
+
+end
+end Gates
+end Leeda

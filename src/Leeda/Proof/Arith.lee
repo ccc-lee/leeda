@@ -1,0 +1,327 @@
+/-! What synthesis's arithmetic circuits (`Leeda.Gates`) compute, proved on
+`Bool` against `Nat`: a bit list stands for `Hdl.val` (least significant bit
+first). The netlist is built by the same definitions on `Netlist`. -/
+import Std.HdlSpec
+import Std.CpuSpec
+import Std.Arith
+import Leeda.Gates
+import Leeda.Ir
+
+namespace Leeda.Proof
+
+open Hdl
+open Bits
+open CpuSpec
+
+abbrev addcB (xs ys : List Bool) (c : Bool) : List Bool × Bool × Unit := Gates.addc xs ys c ()
+
+/-- The full adder inside `Gates.addc`. -/
+theorem full_adder' (x y c : Bool) :
+    bit ((x != y) != c) + 2 * bit ((x && y) || (c && (x != y))) = bit x + bit y + bit c
+    unfolding bit := by
+  cases x <;> cases y <;> cases c <;> rfl
+
+/-- The ripple-carry adder adds: sum bits and carry out are `val xs + val ys + c`. -/
+theorem addc_spec : (xs ys : List Bool) → (c : Bool) → xs.length = ys.length →
+    val (addcB xs ys c).1 + bit (addcB xs ys c).2.1 * 2 ^ xs.length = val xs + val ys + bit c
+    unfolding Gates.addc List.length
+  | [], [], c, _ => by
+      show val [] + bit c * 2 ^ 0 = val [] + val [] + bit c
+      rw [val_nil]
+      show 0 + bit c * 1 = 0 + 0 + bit c
+      omega
+  | [], _ :: ys, _, h => by
+      have h2 : 0 = ys.length + 1 := h
+      omega
+  | _ :: xs, [], _, h => by
+      have h2 : xs.length + 1 = 0 := h
+      omega
+  | x :: xs, y :: ys, c, h => by
+      have hl : xs.length = ys.length := by
+        have h2 : xs.length + 1 = ys.length + 1 := h
+        omega
+      have ih := addc_spec xs ys ((x && y) || (c && (x != y))) hl
+      have fa := full_adder' x y c
+      have m := mul_two_pow (bit (addcB xs ys ((x && y) || (c && (x != y)))).2.1) (2 ^ xs.length)
+      show val (((x != y) != c) :: (addcB xs ys ((x && y) || (c && (x != y)))).1)
+          + bit (addcB xs ys ((x && y) || (c && (x != y)))).2.1 * (2 ^ xs.length * 2)
+        = val (x :: xs) + val (y :: ys) + bit c
+      rw [val_cons, val_cons, val_cons]
+      omega
+
+abbrev notB (xs : List Bool) : List Bool × Unit := Gates.notN xs ()
+abbrev subB (a b : List Bool) : List Bool × Bool × Unit := Gates.subc a b ()
+
+theorem one_le_pow : (n : Nat) → 1 ≤ 2 ^ n
+  | 0 => by decide
+  | n + 1 => by
+    have ih := one_le_pow n
+    show 1 ≤ 2 ^ n * 2
+    omega
+
+theorem length_addc' : (xs ys : List Bool) → (c : Bool) → xs.length = ys.length →
+    (addcB xs ys c).1.length = xs.length unfolding Gates.addc List.length
+  | [], [], _, _ => rfl
+  | [], _ :: _, _, _ => rfl
+  | _ :: xs, [], _, h => by
+    have h2 : xs.length + 1 = 0 := h
+    exact absurd h2 (by omega)
+  | x :: xs, y :: ys, c, h => by
+    have hl : xs.length = ys.length := by
+      have h2 : xs.length + 1 = ys.length + 1 := h
+      omega
+    have ih := length_addc' xs ys ((x && y) || (c && (x != y))) hl
+    show (addcB xs ys ((x && y) || (c && (x != y)))).1.length + 1 = xs.length + 1
+    rw [ih]
+
+theorem length_notN' : (xs : List Bool) → (notB xs).1.length = xs.length
+    unfolding Gates.notN List.length
+  | [] => rfl
+  | x :: xs => by
+    have ih := length_notN' xs
+    show (notB xs).1.length + 1 = xs.length + 1
+    rw [ih]
+
+theorem bit_not' (x : Bool) : bit (!x) + bit x = 1 unfolding bit := by
+  cases x <;> rfl
+
+/-- Inverting every bit: the two values add up to all ones. -/
+theorem val_notN' : (xs : List Bool) → val (notB xs).1 + val xs + 1 = 2 ^ xs.length
+    unfolding Gates.notN List.length
+  | [] => by
+    show val [] + val [] + 1 = 1
+    rw [val_nil]
+  | x :: xs => by
+    have ih := val_notN' xs
+    have hb := bit_not' x
+    show val ((!x) :: (notB xs).1) + val (x :: xs) + 1 = 2 ^ xs.length * 2
+    rw [val_cons, val_cons]
+    omega
+
+/-- `+` as synthesis builds it is `Expr.eval`'s `+`: addition modulo `2 ^ n`. -/
+theorem add_eval (a b : List Bool) (h : a.length = b.length) :
+    val (addcB a b false).1 = (val a + val b) % 2 ^ a.length := by
+  have s := addc_spec a b false h
+  have lr := val_lt (addcB a b false).1
+  rw [length_addc' a b false h] at lr
+  rw [bit_false] at s
+  exact Eq.symm (Nat.mod_unique (val a + val b) (2 ^ a.length) (bit (addcB a b false).2.1)
+    (val (addcB a b false).1) (one_le_pow a.length) lr (by rw [Nat.mul_comm]; omega))
+
+theorem addc_unit (xs ys : List Bool) (c : Bool) (u : Unit) :
+    Gates.addc xs ys c u = Gates.addc xs ys c () := by
+  cases u
+  rfl
+
+/-- `a - b` as `a + ~b + 1`: the sum and carry are `val a + 2 ^ n - val b`. -/
+theorem sub_carry' (a b : List Bool) (h : a.length = b.length) :
+    val (subB a b).1 + bit (subB a b).2.1 * 2 ^ a.length = val a + 2 ^ a.length - val b
+    unfolding Gates.subc := by
+  have s := addc_spec a (notB b).1 true (by rw [length_notN']; exact h)
+  have n := val_notN' b
+  have lb := val_lt b
+  rw [bit_true] at s
+  rw [← h] at n
+  rw [← h] at lb
+  show val (Gates.addc a (notB b).1 true (notB b).2).1 + bit (Gates.addc a (notB b).1 true (notB b).2).2.1 * 2 ^ a.length
+    = val a + 2 ^ a.length - val b
+  rw [addc_unit]
+  omega
+
+theorem length_sub (a b : List Bool) (h : a.length = b.length) : (subB a b).1.length = a.length
+    unfolding Gates.subc := by
+  show (Gates.addc a (notB b).1 true (notB b).2).1.length = a.length
+  rw [addc_unit]
+  exact length_addc' a (notB b).1 true (by rw [length_notN']; exact h)
+
+/-- `-` as synthesis builds it is `Expr.eval`'s `-`: `(a + 2 ^ n - b) mod 2 ^ n`. -/
+theorem sub_eval (a b : List Bool) (h : a.length = b.length) :
+    val (subB a b).1 = (val a + 2 ^ a.length - val b) % 2 ^ a.length := by
+  have s := sub_carry' a b h
+  have lr := val_lt (subB a b).1
+  rw [length_sub a b h] at lr
+  exact Eq.symm (Nat.mod_unique (val a + 2 ^ a.length - val b) (2 ^ a.length) (bit (subB a b).2.1)
+    (val (subB a b).1) (one_le_pow a.length) lr (by rw [Nat.mul_comm]; omega))
+
+theorem carry_core (c : Bool) (V N A B : Nat) (s : V + bit c * N = A + N - B) (lr : V < N)
+    (la : A < N) (lb : B < N) : c = true ↔ B ≤ A := by
+  cases c
+  · rw [bit_false] at s
+    constructor
+    · intro e
+      exact absurd e (by decide)
+    · intro _
+      exfalso
+      omega
+  · rw [bit_true] at s
+    constructor
+    · intro _
+      omega
+    · intro _
+      rfl
+
+/-- The carry out of `a - b` is set exactly when `b ≤ a`. -/
+theorem sub_carry_le (a b : List Bool) (h : a.length = b.length) :
+    (subB a b).2.1 = true ↔ val b ≤ val a := by
+  have s := sub_carry' a b h
+  have lr := val_lt (subB a b).1
+  have la := val_lt a
+  have lb := val_lt b
+  rw [length_sub a b h] at lr
+  rw [← h] at lb
+  exact carry_core (subB a b).2.1 (val (subB a b).1) (2 ^ a.length) (val a) (val b) s lr la lb
+
+theorem not_core (c : Bool) (P : Prop) (h : c = true ↔ P) (hd : P ∨ ¬ P) : (!c) = true ↔ ¬ P := by
+  cases c
+  · constructor
+    · intro _ hp
+      exact absurd (h.2 hp) (by decide)
+    · intro _
+      rfl
+  · constructor
+    · intro e
+      exact absurd e (by decide)
+    · intro hn
+      exact absurd (h.1 rfl) hn
+
+/-- `<` as synthesis builds it (`Gates.ultN`) is `Expr.eval`'s unsigned `<`. -/
+theorem ult_eval (a b : List Bool) (h : a.length = b.length) :
+    (Gates.ultN a b ()).1 = true ↔ val a < val b unfolding Gates.ultN := by
+  have c := not_core (subB a b).2.1 (val b ≤ val a) (sub_carry_le a b h) (by omega)
+  show (!(subB a b).2.1) = true ↔ val a < val b
+  constructor
+  · intro e
+    have := c.1 e
+    omega
+  · intro hlt
+    exact c.2 (by omega)
+
+theorem orAll_cons (z : Bool) (zs : List Bool) (u : Unit) :
+    (Gates.orAll (z :: zs) u).1 = (z || (Gates.orAll zs u).1) unfolding Gates.orAll := rfl
+
+theorem orAll_nil (u : Unit) : (Gates.orAll ([] : List Bool) u).1 = false unfolding Gates.orAll := rfl
+
+theorem xorN_cons (x y : Bool) (xs ys : List Bool) (u : Unit) :
+    (Gates.xorN (x :: xs) (y :: ys) u).1 = ((x != y) :: (Gates.xorN xs ys u).1) unfolding Gates.xorN := rfl
+
+theorem or_false_iff (a b : Bool) : (a || b) = false ↔ a = false ∧ b = false := by
+  cases a <;> cases b <;> constructor <;> intro h <;>
+    first | rfl | exact ⟨rfl, rfl⟩ | exact absurd h (by decide) | exact absurd h.1 (by decide) | exact absurd h.2 (by decide)
+
+theorem bne_false_iff (a b : Bool) : (a != b) = false ↔ a = b := by
+  cases a <;> cases b <;> constructor <;> intro h <;>
+    first | rfl | exact ⟨rfl, rfl⟩ | exact absurd h (by decide) | exact absurd h.1 (by decide) | exact absurd h.2 (by decide)
+
+/-- No bit of `a xor b` is set exactly when `a = b`. -/
+theorem orAll_xor (u : Unit) : (a b : List Bool) → a.length = b.length →
+    ((Gates.orAll (Gates.xorN a b u).1 u).1 = false ↔ a = b) unfolding List.length Gates.xorN Gates.orAll
+  | [], [], _ => by
+    constructor
+    · intro _
+      rfl
+    · intro _
+      exact orAll_nil u
+  | [], _ :: ys, h => by
+    have h2 : 0 = ys.length + 1 := h
+    exact absurd h2 (by omega)
+  | _ :: xs, [], h => by
+    have h2 : xs.length + 1 = 0 := h
+    exact absurd h2 (by omega)
+  | x :: xs, y :: ys, h => by
+    have hl : xs.length = ys.length := by
+      have h2 : xs.length + 1 = ys.length + 1 := h
+      omega
+    have ih := orAll_xor u xs ys hl
+    rw [xorN_cons, orAll_cons]
+    constructor
+    · intro p
+      have p2 := (or_false_iff _ _).1 p
+      rw [(bne_false_iff x y).1 p2.1, ih.1 p2.2]
+    · intro e
+      exact (or_false_iff _ _).2 ⟨(bne_false_iff x y).2 (Rtl.cons_inj e).1, ih.2 (Rtl.cons_inj e).2⟩
+
+theorem bit_inj (x y : Bool) (h : bit x = bit y) : x = y unfolding bit := by
+  cases x <;> cases y
+  · rfl
+  · exact absurd h (by decide)
+  · exact absurd h (by decide)
+  · rfl
+
+/-- Equal-length bit lists with the same value are equal. -/
+theorem val_inj : (a b : List Bool) → a.length = b.length → val a = val b → a = b unfolding List.length
+  | [], [], _, _ => rfl
+  | [], _ :: ys, h, _ => by
+    have h2 : 0 = ys.length + 1 := h
+    exact absurd h2 (by omega)
+  | _ :: xs, [], h, _ => by
+    have h2 : xs.length + 1 = 0 := h
+    exact absurd h2 (by omega)
+  | x :: xs, y :: ys, h, hv => by
+    have hl : xs.length = ys.length := by
+      have h2 : xs.length + 1 = ys.length + 1 := h
+      omega
+    rw [val_cons, val_cons] at hv
+    have bx := bit_le x
+    have by' := bit_le y
+    have hb : bit x = bit y := by omega
+    have hr : val xs = val ys := by omega
+    rw [bit_inj x y hb, val_inj xs ys hl hr]
+
+theorem not_false_iff (c : Bool) (P : Prop) (h : c = false ↔ P) : (!c) = true ↔ P := by
+  cases c
+  · constructor
+    · intro _
+      exact h.1 rfl
+    · intro _
+      rfl
+  · constructor
+    · intro e
+      exact absurd e (by decide)
+    · intro p
+      exact absurd (h.2 p) (by decide)
+
+theorem orAll_unit (l : List Bool) (u : Unit) : Gates.orAll l u = Gates.orAll l () := by
+  cases u
+  rfl
+
+/-- `==` as synthesis builds it (`Gates.eqN`) is `Expr.eval`'s `==`. -/
+theorem eq_eval (a b : List Bool) (h : a.length = b.length) :
+    (Gates.eqN a b ()).1 = true ↔ val a = val b unfolding Gates.eqN := by
+  have c := not_false_iff (Gates.orAll (Gates.xorN a b ()).1 ()).1 (a = b) (orAll_xor () a b h)
+  show (!(Gates.orAll (Gates.xorN a b ()).1 (Gates.xorN a b ()).2).1) = true ↔ val a = val b
+  rw [orAll_unit]
+  constructor
+  · intro e
+    have := c.1 e
+    rw [this]
+  · intro hv
+    exact c.2 (val_inj a b h hv)
+
+/-- The link to the IR: when the operand bits stand for the names' values,
+the adder synthesis builds for `a + b` gives `Expr.eval`'s value. -/
+theorem blast_add (look : String → Nat) (na nb : String) (w : Nat) (xs ys : List Bool)
+    (hx : xs.length = w) (hy : ys.length = w)
+    (vx : val xs = trunc w (look na)) (vy : val ys = trunc w (look nb)) :
+    val (addcB xs ys false).1 = (Expr.add (.ref na w) (.ref nb w)).eval look
+    unfolding Expr.eval Expr.width := by
+  have e := add_eval xs ys (by rw [hx, hy])
+  rw [hx, vx, vy] at e
+  show val (addcB xs ys false).1 = trunc w (trunc w (look na) + trunc w (look nb))
+  unfold trunc
+  unfold trunc at e
+  exact e
+
+/-- The same for `a - b`. -/
+theorem blast_sub (look : String → Nat) (na nb : String) (w : Nat) (xs ys : List Bool)
+    (hx : xs.length = w) (hy : ys.length = w)
+    (vx : val xs = trunc w (look na)) (vy : val ys = trunc w (look nb)) :
+    val (subB xs ys).1 = (Expr.sub (.ref na w) (.ref nb w)).eval look
+    unfolding Expr.eval Expr.width := by
+  have e := sub_eval xs ys (by rw [hx, hy])
+  rw [hx, vx, vy] at e
+  show val (subB xs ys).1 = trunc w (trunc w (look na) + 2 ^ w - trunc w (look nb))
+  unfold trunc
+  unfold trunc at e
+  exact e
+
+end Leeda.Proof

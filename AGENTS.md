@@ -9,6 +9,6 @@ Lee is not Lean: read `/Users/Shared/ccc/2027/lee/skills/lee/SKILL.md` (or the i
 - Lee quirks met so far: `where` helpers cannot call the function they belong to; a `def X.check` makes `.check` inside
   it resolve to itself; `match` on strings in `do` may fail (`BEq String` literal patterns) — use `if`; `let` bound
   before a `match` cannot depend on it; contracts need `ensures` with `requires`.
-- Lee keeps changing: run `./test.sh` with the newest lee (`LEE=/Users/Shared/ccc/2027/lee/target/debug/lee`) before each
+- Lee keeps changing (its runtime can be mid-edit: then `LEEDA_VM=1 ./test.sh --quick` avoids `lee build`): run `./test.sh` with the newest lee (`LEE=/Users/Shared/ccc/2027/lee/target/debug/lee`) before each
   commit; never edit the lee repo — write needs into `doc/lee-requests.md`.
 - Commits: `<area>: <what changed>`, one per version; mark the version ✅ in the roadmap.

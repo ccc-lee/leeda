@@ -1,0 +1,17 @@
+-- The proofs about synthesis's circuits check (Leeda.Proof.*), and they are
+-- about the definitions synthesis runs: the same Gates.addc builds the netlist.
+import Leeda
+import Leeda.Proof.Arith
+open Leeda
+
+
+-- On Bool the circuits compute; e.g. 13 - 6 on 4 bits:
+#eval Hdl.val (Gates.subc [true, false, true, true] [false, true, true, false] ()).1
+-- expect: 7
+
+-- Using the theorems: an 8-bit adder built by synthesis is addition mod 256.
+theorem add8 (a b : List Bool) (ha : a.length = 8) (hb : b.length = 8) :
+    Hdl.val (Gates.addc a b false ()).1 = (Hdl.val a + Hdl.val b) % 256 := by
+  have e := Leeda.Proof.add_eval a b (by rw [ha, hb])
+  rw [ha] at e
+  exact e

@@ -4,8 +4,15 @@ flip-flops whose input is `rst ? init : next`. -/
 import Std.HashMap
 import Leeda.Ir
 import Leeda.Netlist
+import Leeda.Gates
 
-namespace Leeda.Synth
+namespace Leeda
+
+/-- The netlist as a gate algebra: the circuits of `Leeda.Gates` build nodes. -/
+instance : Gates Netlist Nat := ⟨fun b => if b then 1 else 0, fun n a => n.mkNot a,
+  fun n a b => n.mkAnd a b, fun n a b => n.mkOr a b, fun n a b => n.mkXor a b⟩
+
+namespace Synth
 
 abbrev Bits := List Nat
 
@@ -24,17 +31,8 @@ def notN (a : Bits) (n : Netlist) : Bits × Netlist := mapN (fun x m => m.mkNot 
 
 def constBits (w v : Nat) : Bits := (List.range w).map (fun i => if bitOf v i then 1 else 0)
 
-/-- Ripple-carry addition with carry in: the sum (width of `a`) and the carry out. -/
-def addc : Bits → Bits → Nat → Netlist → Bits × Nat × Netlist
-  | x :: xs, y :: ys, c, n =>
-    let r1 := n.mkXor x y
-    let r2 := r1.2.mkXor r1.1 c
-    let r3 := r2.2.mkAnd x y
-    let r4 := r3.2.mkAnd c r1.1
-    let r5 := r4.2.mkOr r3.1 r4.1
-    let rest := addc xs ys r5.1 r5.2
-    (r2.1 :: rest.1, rest.2.1, rest.2.2)
-  | _, _, c, n => ([], c, n)
+/-- Ripple-carry addition with carry in (`Gates.addc`, proved in `Leeda.Proof.Arith`). -/
+def addc (a b : Bits) (c : Nat) (n : Netlist) : Bits × Nat × Netlist := Gates.addc a b c n
 
 def reduce (f : Netlist → Nat → Nat → Nat × Netlist) (unit : Nat) : Bits → Netlist → Nat × Netlist
   | [], n => (unit, n)
@@ -43,15 +41,10 @@ def reduce (f : Netlist → Nat → Nat → Nat × Netlist) (unit : Nat) : Bits 
     let r := reduce f unit xs n
     f r.2 x r.1
 
-/-- `a - b`: `a + ~b + 1`; the carry out is 1 when `a ≥ b` (unsigned). -/
-def subc (a b : Bits) (n : Netlist) : Bits × Nat × Netlist :=
-  let nb := notN b n
-  addc a nb.1 1 nb.2
+/-- `a - b`: `a + ~b + 1`; the carry out is 1 when `a ≥ b` (`Gates.subc`). -/
+def subc (a b : Bits) (n : Netlist) : Bits × Nat × Netlist := Gates.subc a b n
 
-def eqBits (a b : Bits) (n : Netlist) : Nat × Netlist :=
-  let xs := zip2 Netlist.mkXor a b n
-  let any := reduce Netlist.mkOr 0 xs.1 xs.2
-  any.2.mkNot any.1
+def eqBits (a b : Bits) (n : Netlist) : Nat × Netlist := Gates.eqN a b n
 
 /-- Flips the top bit (signed compare as unsigned). -/
 def flipTop (a : Bits) (n : Netlist) : Bits × Netlist :=
@@ -61,9 +54,7 @@ def flipTop (a : Bits) (n : Netlist) : Bits × Netlist :=
     (rest.reverse ++ [r.1], r.2)
   | [] => ([], n)
 
-def ultBits (a b : Bits) (n : Netlist) : Nat × Netlist :=
-  let r := subc a b n
-  r.2.2.mkNot r.2.1
+def ultBits (a b : Bits) (n : Netlist) : Nat × Netlist := Gates.ultN a b n
 
 /-- `a * b`, truncated to the width of `a`: shift and add. -/
 def mulBits (a b : Bits) (n : Netlist) : Bits × Netlist :=
@@ -178,4 +169,5 @@ def synth (m : Module) : Netlist :=
           { d.2 with nodes := d.2.nodes.set! q (.dff reg.name ib (bitOf reg.init ib) d.1) })
         r.2) n3
 
-end Leeda.Synth
+end Synth
+end Leeda

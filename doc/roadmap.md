@@ -74,7 +74,7 @@ leeda/
 | v0.2 | `Leeda.Netlist`（`$_NOT_ $_AND_ $_OR_ $_XOR_ $_MUX_ $_DFF_P_`，常數折疊、結構雜湊、死邏輯移除）；`Leeda.Synth` bit-blast 所有運算；`Leeda.Yosys` 輸出 yosys JSON 與結構化 Verilog；`Leeda.GateSim`；`leeda synth`、`gatesim`、`equiv`（yosys `equiv_make`/`equiv_induct`，`--timeout`）；`test.sh` 每個範例跑 sim、iverilog（RTL 與網表）、gatesim、yosys `read_json` 讀回、equiv | ✅ |
 | v0.3 | `leeda equiv --method auto\|induct\|sat`：`induct` 是 yosys `equiv_make`/`equiv_induct`（依名稱配對，快）；`sat` 是兩個設計的 miter 以 `sat -tempinduct` 從全零狀態證明（乘法器也能證，`mac` 約 30 秒）；`auto` 先 `induct` 20 秒，逾時改 `sat`。`--gate NET.json` 檢查任何網表；`test.sh` 確認壞掉的網表會被兩種方法駁回。ABC `dprove` 的 AIGER 流程還不對（miter 寫成 AIGER 後在第 0 拍就報不等），留待之後 | ✅ |
 | v0.4 | 原生執行：每個子指令預設以 `lee build` 編成原生程式（以設計檔、leeda 原始碼、同目錄 `.lee` 檔與 lee 版本的雜湊快取在 `build/cache/`），`gcd` 的 gatesim 從 26 秒降到 0.5 秒；`--vm` 改回 VM。DSL：`sext`、`shlV`/`shrV`/`sraV`（桶形位移器）、`switch`、`Mem`（暫存器檔，`read`/`write`）；範例 `fifo`、`shifter`、`shiftreg`（以遞迴產生的 n 級移位暫存器） | ✅ |
-| v0.5 | 運算子層證明：bit-blast 的加法、減法、比較、多工、乘法對 `Nat` 語意的定理（`Leeda.Proof.*`），沿用 `Std.HdlSpec`；需要把 `Synth` 的閘建構抽象成可證明的形式 | ⬜ |
+| v0.5 | 運算子層證明（`Leeda.Proof.Arith`，kernel 檢查）：合成的算術電路改寫成對閘代數 `Leeda.Gates` 泛型（`Netlist` 上建節點、`Bool` 上計算），所以證明的就是合成實際執行的定義。已證：`addc_spec`、`add_eval`（= `Expr.eval` 的 `+`）、`sub_eval`、`sub_carry_le`、`ult_eval`、`eq_eval`、`val_inj`，以及連到 IR 的 `blast_add`/`blast_sub`。尚未證：乘法、有號比較、`Netlist.mk…` 的常數折疊與結構雜湊（目前由 gatesim 與 yosys 等價檢查把關）| ✅ |
 | v0.6 | `leeda prove`：對具體設計產生 Lee 定理檔，`bv_decide` 證明網表一步 = RTL 一步（translation validation，kernel 檢查），與 yosys 的結果互相印證 | ⬜ |
 | v0.7 | 網表最佳化（重寫規則、常數暫存器、重複暫存器合併），每個最佳化都以 `equiv` 驗證；與 yosys `synth` 的元件數比較 | ⬜ |
 | v0.8 | 設計性質：DSL 裡的 `assert`，模擬時檢查；以 `mealy_invariant` 或 yosys `sat -tempinduct` 證明 | ⬜ |

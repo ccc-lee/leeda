@@ -26,7 +26,8 @@ def usage : String :=
   "  except for list and check), --vm (run on lee's VM)\n" ++
   "\noptions for every command: --native (build with lee build, cached in build/cache; the default\n" ++
   "  except for list and check), --vm (run on lee's VM)\n" ++
-  "\nenvironment: LEEDA_HOME (leeda's checkout; set by bin/leeda), LEE (the lee executable)\n"
+  "\nenvironment: LEEDA_HOME (leeda's checkout; set by bin/leeda), LEE (the lee executable),\n" ++
+  "  LEEDA_VM=1 (always run on the VM)\n"
 
 /-- The name declared by a line `def NAME : TYPE …` when TYPE is `ty` (or `Leeda.ty`). -/
 def declOf (ty : String) (line : String) : Option String :=
@@ -100,7 +101,9 @@ def runFile (h lee file cmd : String) (opts0 : List String) : IO Nat := do
     if hasMain src then
       IO.eprintln ("leeda: " ++ file ++ " defines `main`; a design file must not")
       return 2
-    let native := opts0.contains "--native" || (!opts0.contains "--vm" && !vmByDefault.contains cmd)
+    let vmEnv := (← IO.getEnv "LEEDA_VM").getD ""
+    let native := opts0.contains "--native" ||
+      (!opts0.contains "--vm" && !vmByDefault.contains cmd && vmEnv != "1")
     let opts := opts0.filter (fun o => o != "--native" && o != "--vm")
     let mods := src.lines.filterMap (declOf "Module")
     let tests := src.lines.filterMap (declOf "Test")

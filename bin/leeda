@@ -1,14 +1,21 @@
 #!/bin/sh
 # leeda: runs the compiled leeda command (build/leeda), building it when the
-# sources are newer. LEE: the lee executable (default: lee on PATH).
-set -e
+# sources are newer; if the native build fails (or LEEDA_VM=1), runs it on
+# lee's VM instead. LEE: the lee executable (default: lee on PATH).
 LEEDA_HOME="$(cd "$(dirname "$0")/.." && pwd)"
 export LEEDA_HOME
 LEE="${LEE:-lee}"
 export LEE
 exe="$LEEDA_HOME/build/leeda"
-if [ ! -x "$exe" ] || [ -n "$(find "$LEEDA_HOME/src/Main.lee" -newer "$exe" 2>/dev/null)" ]; then
-  mkdir -p "$LEEDA_HOME/build"
-  (cd "$LEEDA_HOME" && "$LEE" build -o "$exe" src/Main.lee >&2)
+src="$LEEDA_HOME/src/Main.lee"
+if [ "$LEEDA_VM" != "1" ]; then
+  if [ ! -x "$exe" ] || [ -n "$(find "$src" -newer "$exe" 2>/dev/null)" ]; then
+    mkdir -p "$LEEDA_HOME/build"
+    (cd "$LEEDA_HOME" && "$LEE" build -o "$exe.new" "$src" > "$LEEDA_HOME/build/leeda.log" 2>&1) &&
+      mv "$exe.new" "$exe"
+  fi
+  if [ -x "$exe" ] && [ -z "$(find "$src" -newer "$exe" 2>/dev/null)" ]; then
+    exec "$exe" "$@"
+  fi
 fi
-exec "$exe" "$@"
+exec "$LEE" run "$src" -- "$@"
