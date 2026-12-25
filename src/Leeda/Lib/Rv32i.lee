@@ -80,15 +80,32 @@ def rv32iCore (aw : Nat) (haw : aw ≤ 10) (prog : List Nat) (run : Sig 1) (load
   let isOp ← flag "is_op" ((dOpc === 51) &&& ((dF7 === 0) ||| ((dF7 === 32) &&& ((dF3 === 0) ||| (dF3 === 5)))))
   let isStop ← flag "is_stop" ((inst === 115) ||| (inst === 1048691))
   let isSub ← flag "is_sub" ((dOpc === 51) &&& dB30 &&& (dF3 === 0))
+  -- add, sub, addi (funct3 0)
+  let isAdd ← flag "is_add" (((dOpc === 51) ||| (dOpc === 19)) &&& (dF3 === 0))
+  -- the shifts (funct3 1 and 5)
+  let isShift ← flag "is_shift" (((dOpc === 51) ||| (dOpc === 19)) &&& (dF3.slice 0 2 === 1))
+  -- slt, sltu, slti, sltiu (funct3 01x)
+  let isSlt ← flag "is_slt" (((dOpc === 51) ||| (dOpc === 19)) &&& (dF3.slice 1 2 === 1))
   let legal ← wire "legal" (isLui ||| isAuipc ||| isJal ||| isJalr ||| isBranch ||| isLoad ||| isStore |||
     isOpImm ||| isOp ||| isStop)
   -- the ALU: shifts use the low 5 bits of the second operand, so an immediate's serves as the amount
   let op2 ← wire "op2" (mux isOp b immI)
   let sum ← wire "sum" (mux isSub (a - op2) (a + op2))
   let shamt ← wire "shamt" (op2.slice 0 5)
+  -- one right shifter for all three shifts: a left shift is a right shift of the reversed word,
+  -- reversed back; sra fills with the sign (b30 is 0 for the legal left shifts)
+  let rev := fun (v : Sig 32) => (⟨(List.range 31).foldl (fun (acc : Expr) i =>
+    Expr.concat acc (Expr.slice v.e (i + 1) 1)) (Expr.slice v.e 0 1)⟩ : Sig 32)
+  let isLeft ← wire "is_left" (f3 === 1)
+  let fillBit ← wire "fill_bit" (b30 &&& a.bit 31)
+  let shIn ← wire "sh_in" (mux isLeft (rev a) a)
+  let shR ← wire "sh_r" (⟨(List.range 5).foldl (fun (acc : Expr) i =>
+    Expr.mux (Expr.slice shamt.e i 1)
+      (Expr.concat (Sig.repBit fillBit.e (2 ^ i)) (Expr.slice acc (2 ^ i) (32 - 2 ^ i))) acc) shIn.e⟩ : Sig 32)
+  let shOut ← wire "sh_out" (mux isLeft (rev shR) shR)
   let aluOut ← wire "alu" (switch f3 [
-    (0, sum), (1, Sig.shlV a shamt), (2, Sig.zext (a.lts op2) 32), (3, Sig.zext (a.ltu op2) 32),
-    (4, a ^^^ op2), (5, mux b30 (Sig.sraV a shamt) (Sig.shrV a shamt)), (6, a ||| op2)] (a &&& op2))
+    (0, Sig.lit 32 0), (1, Sig.lit 32 0), (2, Sig.lit 32 0), (3, Sig.lit 32 0),
+    (4, a ^^^ op2), (5, Sig.lit 32 0), (6, a ||| op2)] (a &&& op2))
   -- branches: beq/bne compare equal, blt/bge signed, bltu/bgeu unsigned; f3's bit 0 negates
   -- (decoded from the bits so that only one mux follows the comparators' carry chains)
   let taken ← wire "taken" (mux (f3.bit 2) (mux (f3.bit 1) (a.ltu b) (a.lts b)) (a === b) ^^^ f3.bit 0)
@@ -115,7 +132,9 @@ def rv32iCore (aw : Nat) (haw : aw ≤ 10) (prog : List Nat) (run : Sig 1) (load
   let pick := fun (c : Sig 1) (v : Sig 32) => ⟨Sig.repBit c.e 32⟩ &&& v
   let isAlu ← wire "is_alu" (~~~memSt &&& (isOpImm ||| isOp))
   let wrVal ← wire "wr_val" (pick memSt loadVal ||| pick (~~~memSt &&& isLui) immU |||
-    pick (~~~memSt &&& isAuipc) (pc + immU) ||| pick (~~~memSt &&& (isJal ||| isJalr)) pc4 ||| pick isAlu aluOut)
+    pick (~~~memSt &&& isAuipc) (pc + immU) ||| pick (~~~memSt &&& (isJal ||| isJalr)) pc4 ||| pick isAlu aluOut |||
+    -- the sum and the comparisons' bit last: they come off carry chains, one LUT before the register file
+    pick isShift shOut ||| pick isAdd sum ||| Sig.zext (isSlt &&& mux (f3.bit 0) (a.ltu op2) (a.lts op2)) 32)
   x.write (run &&& (wrExec ||| (memSt &&& isLoad)) &&& (rd =/= 0)) rd wrVal
   -- the memory: stores in the memory step; while not running, the program
   ram.write (mux run (memSt &&& isStore &&& ~~~io) progWe) (mux run (ea.slice 2 aw hs) progAddr) (mux run merged progData)
