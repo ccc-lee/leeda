@@ -1,5 +1,7 @@
 # leeda
 
+English | [繁體中文](README.tw.md)
+
 An EDA toolchain written in [Lee](https://github.com/ccc-lee/lee), whose hardware description language is
 also Lee. Modeled on [rueda](https://github.com/ccc-eda/rueda) (`reda`). Roadmap (Chinese): [doc/roadmap.md](doc/roadmap.md).
 
@@ -48,13 +50,15 @@ bin/leeda check examples/alu.lee
 Needs Lee (`LEE=/path/to/lee`, default `lee` on `PATH`; tested with the version `./test.sh` prints) and,
 for the cross-checks and the FPGA flow, iverilog, yosys, nextpnr-ice40 and icepack.
 
-## 網頁介面
+## Web interface
 
 ```bash
 bin/leeda serve --open      # http://127.0.0.1:8137/
 ```
 
-編輯設計、模擬（波形）、Verilog、合成、閘級模擬、等價證明、iCE40 流程與下載產出檔，都在同一頁；伺服器是 `web/serve.py`（只用 Python 標準函式庫，只聽本機）。
+Edit a design, simulate it (waveforms), see its Verilog, synthesize, run gate-level simulation, prove
+equivalence, run the iCE40 flow and download the outputs, all on one page. The server is `web/serve.py`
+(Python's standard library only, listening on localhost only).
 
 ## License
 
