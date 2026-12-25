@@ -1,0 +1,177 @@
+/-! Why splitting a memory into banks of 256 words (`Bram.bank`) keeps its
+behaviour. A memory is a function from addresses to words; the banked memory
+holds word `i` as word `i % 256` of bank `i / 256`. A write and a read of the
+banked memory, with the bank and index as `Bram.bank` computes them (bits 8 up
+and bits 0 … 7 of the address, `Expr.slice`), act as on the original. -/
+import Std.Arith
+import Leeda.Ir
+import Leeda.Bram
+
+namespace Leeda.Proof
+
+/-- The memory after a write port's edge: `d` at `a` when enabled. -/
+def wr (m : Nat → Nat) (en : Bool) (a d : Nat) (i : Nat) : Nat :=
+  if en = true ∧ a = i then d else m i
+
+/-- The banked memory after the same edge: bank `b` takes the write when `b`
+is the address's bank, at the address's index. -/
+def wrB (mb : Nat → Nat → Nat) (en : Bool) (a d : Nat) (b j : Nat) : Nat :=
+  if en = true ∧ a / 256 = b ∧ a % 256 = j then d else mb b j
+
+/-- Bank and index name an address exactly. -/
+theorem split_addr (a i : Nat) : a = i ↔ (a / 256 = i / 256 ∧ a % 256 = i % 256) := by
+  constructor
+  · intro h
+    rw [h]
+    exact ⟨rfl, rfl⟩
+  · intro h
+    omega
+
+/-- The banked memory stands for `m`. -/
+def Banked (m : Nat → Nat) (mb : Nat → Nat → Nat) : Prop := ∀ i, m i = mb (i / 256) (i % 256)
+
+/-- A write keeps the correspondence. -/
+theorem wr_banked (m : Nat → Nat) (mb : Nat → Nat → Nat) (h : Banked m mb) (en : Bool) (a d : Nat) :
+    Banked (wr m en a d) (wrB mb en a d) unfolding Banked wr wrB := by
+  intro i
+  show (if en = true ∧ a = i then d else m i) =
+    (if en = true ∧ a / 256 = i / 256 ∧ a % 256 = i % 256 then d else mb (i / 256) (i % 256))
+  by_cases c : en = true ∧ a = i
+  · have c2 : en = true ∧ a / 256 = i / 256 ∧ a % 256 = i % 256 := ⟨c.1, ((split_addr a i).1 c.2).1, ((split_addr a i).1 c.2).2⟩
+    rw [if_pos c, if_pos c2]
+  · have c2 : ¬ (en = true ∧ a / 256 = i / 256 ∧ a % 256 = i % 256) := by
+      intro e
+      exact c ⟨e.1, (split_addr a i).2 ⟨e.2.1, e.2.2⟩⟩
+    rw [if_neg c, if_neg c2]
+    exact h i
+
+/-- A read gets the same word. -/
+theorem rd_banked (m : Nat → Nat) (mb : Nat → Nat → Nat) (h : Banked m mb) (r : Nat) :
+    m r = mb (r / 256) (r % 256) unfolding Banked := h r
+
+/-- Any sequence of writes keeps it: the memories agree on every read after any history. -/
+theorem wrs_banked : (ws : List (Bool × Nat × Nat)) → (m : Nat → Nat) → (mb : Nat → Nat → Nat) → Banked m mb →
+      Banked (ws.foldl (fun acc w => wr acc w.1 w.2.1 w.2.2) m) (ws.foldl (fun acc w => wrB acc w.1 w.2.1 w.2.2) mb)
+    unfolding List.foldl
+  | [], _, _, h => h
+  | w :: ws, m, mb, h => wrs_banked ws (wr m w.1 w.2.1 w.2.2) (wrB mb w.1 w.2.1 w.2.2) (wr_banked m mb h w.1 w.2.1 w.2.2)
+
+/-! The link to the IR: `Bram.bank` takes the index as bits 0 … 7 of the
+address and the bank as the bits from 8 up. -/
+
+/-- The index: bits 0 … 7. -/
+theorem slice_index (look : String → Nat) (e : Expr) :
+    (Expr.slice e 0 8).eval look = e.eval look % 256 unfolding Expr.eval trunc := by
+  show e.eval look / 2 ^ 0 % 2 ^ 8 = e.eval look % 256
+  have h1 : (2 : Nat) ^ 0 = 1 := rfl
+  have h2 : (2 : Nat) ^ 8 = 256 := rfl
+  rw [h1, h2]
+  generalize e.eval look = x
+  have : x / 1 = x := by omega
+  rw [this]
+
+/-- The bank: bits 8 up, for an address below `2 ^ (8 + k)` (all of it fits in `k` bits). -/
+theorem slice_bank (look : String → Nat) (e : Expr) (k : Nat) (hk : 1 ≤ k ∧ k ≤ 4)
+    (hv : e.eval look < 2 ^ (8 + k)) :
+    (Expr.slice e 8 k).eval look = e.eval look / 256 unfolding Expr.eval trunc := by
+  show e.eval look / 2 ^ 8 % 2 ^ k = e.eval look / 256
+  have h2 : (2 : Nat) ^ 8 = 256 := rfl
+  rw [h2]
+  revert hv
+  generalize e.eval look = x
+  intro hv
+  have k4 : k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 := by omega
+  rcases k4 with e1 | r1
+  · rw [e1] at hv
+    rw [e1]
+    have : (2 : Nat) ^ (8 + 1) = 512 := rfl
+    rw [this] at hv
+    have : (2 : Nat) ^ 1 = 2 := rfl
+    rw [this]
+    omega
+  rcases r1 with e2 | r2
+  · rw [e2] at hv
+    rw [e2]
+    have : (2 : Nat) ^ (8 + 2) = 1024 := rfl
+    rw [this] at hv
+    have : (2 : Nat) ^ 2 = 4 := rfl
+    rw [this]
+    omega
+  rcases r2 with e3 | e4
+  · rw [e3] at hv
+    rw [e3]
+    have : (2 : Nat) ^ (8 + 3) = 2048 := rfl
+    rw [this] at hv
+    have : (2 : Nat) ^ 3 = 8 := rfl
+    rw [this]
+    omega
+  · rw [e4] at hv
+    rw [e4]
+    have : (2 : Nat) ^ (8 + 4) = 4096 := rfl
+    rw [this] at hv
+    have : (2 : Nat) ^ 4 = 16 := rfl
+    rw [this]
+    omega
+
+theorem b2n_true : b2n true = 1 unfolding b2n := rfl
+theorem b2n_false : b2n false = 0 unfolding b2n := rfl
+
+theorem pickBank_zero (q : String) (w kw : Nat) (hi : Expr) : Bram.pickBank q w kw hi 0 = .const w 0
+    unfolding Bram.pickBank := rfl
+
+theorem pickBank_succ (q : String) (w kw : Nat) (hi : Expr) (n : Nat) :
+    Bram.pickBank q w kw hi (n + 1) =
+      .mux (.eq hi (.const kw n)) (.ref (Bram.bankName q n) w) (Bram.pickBank q w kw hi n)
+    unfolding Bram.pickBank := rfl
+
+theorem eval_mux (look : String → Nat) (s a b : Expr) :
+    (Expr.mux s a b).eval look = if s.eval look == 0 then b.eval look else a.eval look unfolding Expr.eval := rfl
+
+theorem eval_eq (look : String → Nat) (a b : Expr) :
+    (Expr.eq a b).eval look = b2n (a.eval look == b.eval look) unfolding Expr.eval := rfl
+
+theorem eval_const (look : String → Nat) (w v : Nat) : (Expr.const w v).eval look = v % 2 ^ w
+    unfolding Expr.eval trunc := rfl
+
+theorem eval_ref (look : String → Nat) (n : String) (w : Nat) : (Expr.ref n w).eval look = look n % 2 ^ w
+    unfolding Expr.eval trunc := rfl
+
+theorem beq_false_of_ne (a b : Nat) (h : a ≠ b) : (a == b) = false := by
+  cases c : (a == b)
+  · rfl
+  · exact absurd (Nat.eq_of_beq_eq_true a b c) h
+
+/-- The read port's wire (`Bram.pickBank`, built by `Bram.bank`) is the word of
+the bank its upper address bits name, and 0 past the last bank. -/
+theorem pickBank_eval (look : String → Nat) (q : String) (w kw : Nat) (hi : Expr) (hv : hi.eval look < 2 ^ kw) :
+    (n : Nat) → n ≤ 2 ^ kw → (Bram.pickBank q w kw hi n).eval look =
+      (if hi.eval look < n then look (Bram.bankName q (hi.eval look)) % 2 ^ w else 0)
+  | 0, _ => by
+    rw [pickBank_zero, eval_const]
+  | n + 1, hn => by
+    rw [pickBank_succ, eval_mux, eval_eq, eval_const, eval_ref]
+    have hlt : n < 2 ^ kw := by omega
+    have hn2 : n % 2 ^ kw = n := Nat.mod_eq_of_lt n (2 ^ kw) hlt
+    rw [hn2]
+    have ih := pickBank_eval look q w kw hi hv n (by omega)
+    by_cases e : hi.eval look = n
+    · have c : (hi.eval look == n) = true := by
+        rw [e]
+        exact Nat.beq_refl n
+      rw [c, b2n_true]
+      have l : hi.eval look < n + 1 := by omega
+      have one : ((1 : Nat) == 0) = false := rfl
+      rw [one, if_pos l, e]
+    · have c : (hi.eval look == n) = false := beq_false_of_ne _ _ e
+      rw [c, b2n_false]
+      have zero : ((0 : Nat) == 0) = true := rfl
+      rw [zero]
+      show (Bram.pickBank q w kw hi n).eval look = _
+      rw [ih]
+      by_cases l : hi.eval look < n
+      · have l2 : hi.eval look < n + 1 := by omega
+        rw [if_pos l, if_pos l2]
+      · have l2 : ¬ (hi.eval look < n + 1) := by omega
+        rw [if_neg l, if_neg l2]
+
+end Leeda.Proof

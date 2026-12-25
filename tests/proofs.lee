@@ -2,6 +2,7 @@
 -- about the definitions synthesis runs: the same Gates.addc builds the netlist.
 import Leeda
 import Leeda.Proof.Arith
+import Leeda.Proof.Bank
 open Leeda
 
 
@@ -25,3 +26,10 @@ example (a b : List Bool) (t : Bool) (h : a.length = b.length) :
     Hdl.val (Gates.addsub a b t ()).1 =
       if t then (Hdl.val a + 2 ^ a.length - Hdl.val b) % 2 ^ a.length else (Hdl.val a + Hdl.val b) % 2 ^ a.length :=
   Leeda.Proof.addsub_eval a b t h
+
+-- Splitting memories into banks (Bram.bank): after any writes the banked memory reads as the original,
+-- and the read port's wire picks the bank its upper address bits name.
+example (m : Nat → Nat) (mb : Nat → Nat → Nat) (h : Leeda.Proof.Banked m mb) (ws : List (Bool × Nat × Nat)) (r : Nat) :
+    (ws.foldl (fun acc w => Leeda.Proof.wr acc w.1 w.2.1 w.2.2) m) r =
+      (ws.foldl (fun acc w => Leeda.Proof.wrB acc w.1 w.2.1 w.2.2) mb) (r / 256) (r % 256) :=
+  Leeda.Proof.rd_banked _ _ (Leeda.Proof.wrs_banked ws m mb h) r

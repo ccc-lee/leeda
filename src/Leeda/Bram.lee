@@ -89,6 +89,12 @@ def bankName (mem : String) (b : Nat) : String := mem ++ "__b" ++ toString b
 /-- Whether `a`'s bits from 8 up are `b`. -/
 def upperIs (a : Expr) (b : Nat) : Expr := .eq (.slice a 8 (a.width - 8)) (.const (a.width - 8) b)
 
+/-- The word of bank `hi` among banks `0 … n - 1` (0 for any other `hi`): read port
+`q`'s banks hold words of width `w`, `hi` is `kw` bits wide. -/
+def pickBank (q : String) (w kw : Nat) (hi : Expr) : Nat → Expr
+  | 0 => .const w 0
+  | n + 1 => .mux (.eq hi (.const kw n)) (.ref (bankName q n) w) (pickBank q w kw hi n)
+
 /-- Memory `mem` as banks of 256 words, the registers holding its read ports'
 upper address bits, and the wires standing for its read ports. -/
 def splitMem (mem : Memory) : List Memory × List Reg × List (String × Expr) :=
@@ -101,9 +107,7 @@ def splitMem (mem : Memory) : List Memory × List Reg × List (String × Expr) :
   let regs := mem.reads.map (fun r =>
     ({ name := r.1 ++ "__hi", width := r.2.width - 8, init := 0, next := .slice r.2 8 (r.2.width - 8) } : Reg))
   let wires := mem.reads.map (fun r =>
-    let hi : Expr := .ref (r.1 ++ "__hi") (r.2.width - 8)
-    (r.1, (List.range k).foldr (fun b (acc : Expr) =>
-      .mux (.eq hi (.const (r.2.width - 8) b)) (.ref (bankName r.1 b) mem.width) acc) (.const mem.width 0)))
+    (r.1, pickBank r.1 mem.width (r.2.width - 8) (.ref (r.1 ++ "__hi") (r.2.width - 8)) k))
   (banks, regs, wires)
 
 /-- The module with its deep memories split into banks (the read ports' wires first: they
