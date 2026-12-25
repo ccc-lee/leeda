@@ -106,6 +106,7 @@ leeda/
 | v0.30b | 處理器加速：解碼移到 decode 週期、旗標放進暫存器（不在 ALU 前面），寫回改成互斥的 and-or；合成的相等比較改成平衡的 or 樹（`Gates.orTree`，`Proof.Arith` 證明它與原本的鏈相同，`eq_eval` 仍成立），LUT 深度 17 → 11。HX8K 上 43.2 → 49.5 MHz，iCEBreaker 系統 15.9 → 21.8 MHz。順便修正原生建置快取的鍵沒包含 `src/Leeda/Lib`、`src/Leeda/Proof`（改了函式庫卻用到舊的快取） | ✅ |
 | v0.31 | 定理 ③：CPU 在指令退出時符合 ISA 模型（Burch–Dill flushing），Lee 證明；驗收：`lee-check --show` 列出的公理只有明列的假設 | ⬜ |
 | v0.32 | iCEBreaker 上的 RISC-V 系統：處理器與 UART 發送器移入函式庫（`Leeda.Lib.Rv32i` 的 `rv32iCore`，加上 0x1000…0x1FFF 的 I/O 視窗；`Leeda.Lib.Uart` 的 `txLogic`），`Leeda.Lib.Soc` 的 `socWith`（0x1000 送出位元組、0x1004 讀忙碌旗標）與 `helloProg`（用 Lee 的 `Models.RiscV` 組譯）。`examples/soc.lee`：程式放在記憶體初值裡開機，約每秒印出 "Hi from RISC-V!"；UP5K 上 1629 LC、6 個區塊 RAM、15.9 MHz（12 MHz 通過）。`tests/soc.lee` 把模擬的 tx 線解碼回文字；對映後的設計在 yosys 元件模型下逐週期的 tx 與模擬相同（程式由 `INIT_*` 開機）。尚待：實機測試 | 🟡 |
+| v0.32a | riscv-tests 的 rv32ui：`tools/rv32ui.sh` 下載 riscv-tests、用 leeda 自己的裸機環境（`tests/riscv/riscv_test.h`，ecall 時 a0 = 0 為通過）組譯，產生 `tests/riscv/rv32ui.lee`；處理器加上記憶體大小參數 `aw`（測試用 4 KiB）。40 個測試全過（`fence`、`fence_i`、`ma_data` 除外），每個也與 `Models.RiscV` 比對 pc 與暫存器；`test.sh` 會跑（`--quick` 略過） | ✅ |
 | v0.33 | 周邊（UART、CLINT、PLIC）符合 Lee 的 `models/platform` | ⬜ |
 | v0.34 | RV64IMA + Zicsr + S 模式 + Sv39 的管線化 CPU，同樣的退出時符合定理 | ⬜ |
 

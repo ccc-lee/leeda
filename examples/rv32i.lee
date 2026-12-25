@@ -14,7 +14,7 @@ def rv32i : Module := Module.build "rv32i" do
   let progAddr ← input "prog_addr" 8
   let progData ← input "prog_data" 32
   let dbg ← input "dbg" 5
-  let cpu ← rv32iCore [] run (progWe, progAddr, progData) (some dbg) (Sig.lit 32 0)
+  let cpu ← rv32iCore 8 (by decide) [] run (progWe, progAddr, progData) (some dbg) (Sig.lit 32 0)
   output "halted" cpu.halted
   output "trapped" cpu.trapped
   output "pc_out" cpu.pc
