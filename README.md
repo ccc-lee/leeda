@@ -1,6 +1,6 @@
 # leeda
 
-An EDA toolchain written in [Lee](https://github.com/ccc2027/lee), whose hardware description language is
+An EDA toolchain written in [Lee](https://github.com/ccc-lee/lee), whose hardware description language is
 also Lee. Modeled on [rueda](https://github.com/ccc-eda/rueda) (`reda`). Roadmap (Chinese): [doc/roadmap.md](doc/roadmap.md).
 
 ```lee
