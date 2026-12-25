@@ -56,7 +56,7 @@ for f in examples/*.lee; do
   [ $quick = 1 ] || [ $big = 1 ] || check "$n" asicsim bin/leeda gatesim sky130 "$f"
   if have yosys && [ $big = 1 ]; then
     check "$n" formal bin/leeda formal "$f"
-    check "$n" ice40eq bin/leeda equiv --arch ice40 "$f"
+    check "$n" ice40eq bin/leeda equiv --arch ice40 --timeout 600 "$f"
   elif have yosys; then
     check "$n" readback yosys -q -p "read_json $out/$n.json; hierarchy -check -auto-top; check -assert"
     check "$n" equiv bin/leeda equiv "$f"
