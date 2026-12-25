@@ -4,7 +4,8 @@ words, matches `SB_RAM40_4K` in its 256 × 16 mode exactly: the read register
 takes the word before the edge's write, starts at 0 and is not reset. Such a
 memory is taken out of the module before synthesis: its read ports become
 inputs and its write port and read addresses outputs, which the iCE40 writer
-then connects to block RAM cells instead of module ports. -/
+then connects to block RAM cells instead of module ports. Deeper memories
+(up to 4096 words) are first split into banks of 256 (`bank`). -/
 import Leeda.Ir
 
 namespace Leeda.Bram
@@ -68,5 +69,52 @@ def extract (m : Module) : Module × List Ram :=
         (mem.name ++ "__wdata", .const mem.width 0)] ++ mem.reads.map (fun r => (r.1 ++ "__raddr", addr8 r.2))) []
   ({ m with inputs := m.inputs ++ ins, outputs := m.outputs ++ outs,
             mems := m.mems.filter (fun mem => !(fits m mem)) }, rams)
+
+/-! Deeper memories: one of up to 4096 words (addresses of 9 to 12 bits) is
+split into banks of 256 words, which `extract` then takes as block RAMs. Each
+bank gets the write when the address's upper bits name it, and a read port on
+the lower 8 bits; a read port of the memory becomes a register holding the
+upper bits of its address and a wire picking that bank's word. -/
+
+/-- Whether memory `mem` of module `m` is to be split into banks. -/
+def deep (m : Module) (mem : Memory) : Bool :=
+  let others := Module.exprs m ++ m.mems.foldl (fun acc mm => acc ++ memExprs mm) []
+  mem.depth > 256 && mem.depth ≤ 4096 && mem.writes.length ≤ 1 && !mem.reads.isEmpty &&
+    !(others.any (fun e => e.refs.contains mem.name)) &&
+    (mem.writes.all (fun w => w.2.1.width > 8 && w.2.1.width ≤ 12)) &&
+    (mem.reads.all (fun r => r.2.width > 8 && r.2.width ≤ 12))
+
+def bankName (mem : String) (b : Nat) : String := mem ++ "__b" ++ toString b
+
+/-- Whether `a`'s bits from 8 up are `b`. -/
+def upperIs (a : Expr) (b : Nat) : Expr := .eq (.slice a 8 (a.width - 8)) (.const (a.width - 8) b)
+
+/-- Memory `mem` as banks of 256 words, the registers holding its read ports'
+upper address bits, and the wires standing for its read ports. -/
+def splitMem (mem : Memory) : List Memory × List Reg × List (String × Expr) :=
+  let k := (mem.depth + 255) / 256
+  let banks := (List.range k).map (fun b =>
+    ({ name := bankName mem.name b, width := mem.width, depth := (if mem.depth - 256 * b < 256 then mem.depth - 256 * b else 256),
+       writes := mem.writes.map (fun w => (.and w.1 (upperIs w.2.1 b), .slice w.2.1 0 8, w.2.2)),
+       reads := mem.reads.map (fun r => (bankName r.1 b, .slice r.2 0 8)),
+       init := (List.range ((if mem.depth - 256 * b < 256 then mem.depth - 256 * b else 256))).map (fun i => mem.word0 (256 * b + i)) } : Memory))
+  let regs := mem.reads.map (fun r =>
+    ({ name := r.1 ++ "__hi", width := r.2.width - 8, init := 0, next := .slice r.2 8 (r.2.width - 8) } : Reg))
+  let wires := mem.reads.map (fun r =>
+    let hi : Expr := .ref (r.1 ++ "__hi") (r.2.width - 8)
+    (r.1, (List.range k).foldr (fun b (acc : Expr) =>
+      .mux (.eq hi (.const (r.2.width - 8) b)) (.ref (bankName r.1 b) mem.width) acc) (.const mem.width 0)))
+  (banks, regs, wires)
+
+/-- The module with its deep memories split into banks (the read ports' wires first: they
+depend only on registers and the banks' read ports). -/
+def bank (m : Module) : Module :=
+  let parts := m.mems.map (fun mem => if deep m mem then splitMem mem else ([mem], [], []))
+  { m with mems := parts.foldl (fun acc p => acc ++ p.1) [],
+           regs := m.regs ++ parts.foldl (fun acc p => acc ++ p.2.1) [],
+           wires := parts.foldl (fun acc p => acc ++ p.2.2) [] ++ m.wires }
+
+/-- Banks, then extraction: what the iCE40 flow does with memories. -/
+def prepare (m : Module) : Module × List Ram := extract (bank m)
 
 end Leeda.Bram

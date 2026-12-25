@@ -93,7 +93,7 @@ leeda/
 | v0.16 | IR 記憶體：`Module.mems`（`Memory`：寬度、深度、依序套用的寫入埠，後者優先；字從 0 開始、不受重置影響，像區塊 RAM）與 `Expr.memRead`。DSL 的 `mem`／`read`／`write` 不再展開成暫存器檔；模擬、IR 的 `Module.step`（字以 `name[i]` 存在環境裡）、Verilog（陣列、`initial` 清零、寫入埠的 `always`）、合成（字變成正反器 `name[i]`，讀取是位址解碼的選擇）都支援；yosys 讀 RTL 時先 `memory` 對映，字的名字與閘網表一致，等價與形式驗證照常。Verilog 的保留字與 `buf[3]` 這類名字改用跳脫識別字 | ✅ |
 | v0.16a | 區塊 RAM：記憶體的同步讀取埠（`Memory.reads`，DSL 的 `m.readSync addr`：時脈邊緣取寫入前的字、從 0 開始、不受重置影響），正好是 `SB_RAM40_4K` 256 × 16 模式的行為。iCE40 流程先抽出（`Bram.extract`）只有同步讀取、一個寫入埠、至多 256 字的記憶體：讀取埠變輸入、寫入埠與讀位址變輸出，寫到深度之外的寫入被擋掉；JSON 裡這些腳接到 `SB_RAM40_4K`（每 16 位元、每個讀取埠一顆）。gatesim ice40 帶 RAM 模型；`equiv --arch ice40` 證明 RAM 以外的對映與抽出後的 RTL 等價（RAM 的腳當埠），抽出與 RAM 由模擬檢查，並用 yosys 自己的 `cells_sim.v` 跑 iverilog 對照。`examples/regfile.lee`（RISC-V 暫存器檔 32 × 32、兩個讀取埠）：HX8K 上 4 LC + 4 RAM（全用正反器時 4484 個閘）| ✅ |
 | v0.16b | 記憶體初值：`Memory.init`，DSL 的 `memInit name depth width init`（其餘字為 0）。模擬、IR、Verilog（同一個 `initial` 區塊）、合成（字的正反器初值）都支援；沒有寫入埠的記憶體是 ROM，合成成常數（不用正反器）。同步讀取的 ROM 也能進區塊 RAM（寫入埠恆不致能），內容寫進 `SB_RAM40_4K` 的 `INIT_0`…`INIT_F`，以 yosys 的元件模型驗證編碼。`examples/sine.lee`：8 位元相位累加器讀 256 字的正弦表（Bhaskara 整數近似），iCE40 上 8 LUT + 1 個區塊 RAM、101 MHz | ✅ |
-| v0.16c | 更深的記憶體（512 × 8、1024 × 4、2048 × 2 模式與串接）、在 Lee 裡證明 `Bram.extract` 保持 `Module.step` | ⬜ |
+| v0.16c | 更深的記憶體：最多 4096 字（位址 9–12 位元）拆成 256 字的庫（`Bram.bank`：寫入依上位位址致能各庫，讀出埠變成存上位位址的暫存器加上選庫的線），再由 `extract` 放進區塊 RAM。`tests/mem.lee` 檢查拆庫後的模組與原本逐週期相同；iCEBreaker 系統改用 4 KiB 記憶體（12 個區塊 RAM），對映後在 yosys 元件模型下的 tx 線仍與模擬相同。尚待：在 Lee 裡證明 `bank`、`extract` 保持語意 | ✅ |
 
 ### M3a RISC-V CPU（從 Lee roadmap1.x 的 v1.8 移交）
 

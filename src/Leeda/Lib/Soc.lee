@@ -9,13 +9,13 @@ import Models.RiscV
 
 namespace Leeda
 
-/-- The system: the processor booting `prog`, the UART at `div` clocks a bit.
+/-- The system: the processor with 4 KiB of memory (block RAM in 256-word banks) booting `prog`, the UART at `div` clocks a bit.
 Outputs `tx`, and the board's LEDs (lit at 0): red while a byte goes out,
 green while the processor runs. -/
 def socWith (name : String) (div : Nat) (prog : List Nat) : Module := Module.build name do
   -- the transmitter's busy flag, a cycle late: what loads from the I/O window read
   let status ← reg "io_status" 1 0
-  let cpu ← rv32iCore 8 (by decide) prog (Sig.lit 1 1) (Sig.lit 1 0, Sig.lit 8 0, Sig.lit 32 0) none (Sig.zext status 32)
+  let cpu ← rv32iCore 10 (by decide) prog (Sig.lit 1 1) (Sig.lit 1 0, Sig.lit 10 0, Sig.lit 32 0) none (Sig.zext status 32)
   let (tx, busy) ← txLogic div cpu.ioWe (cpu.ioData.slice 0 8)
   status <== busy
   output "tx" tx

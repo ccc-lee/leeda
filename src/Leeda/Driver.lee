@@ -202,7 +202,7 @@ def loadLib (args : List String) : IO (Option (String × List Liberty.Cell)) := 
 /-- The iCE40 mapping: block-RAM memories taken out first (`Bram.extract`),
 then the smallest of the synthesis variants, with `rst` tied low if `noReset`. -/
 def ice40Of (m : Module) (byDepth noReset carry : Bool) : Ice40.Mapped :=
-  let ex := Bram.extract m
+  let ex := Bram.prepare m
   let nets := if noReset then (Synth.variants ex.1).map (fun n => n.tie "rst" false) else Synth.variants ex.1
   { Ice40.mapBest byDepth nets carry with rams := ex.2 }
 
@@ -344,7 +344,7 @@ def cmdEquiv (mods : List (String × Module)) (args : List String) : IO Nat := d
     -- iCE40 with block RAMs: the mapping around them is proved against the RTL with the
     -- memories taken out (their pins as ports); the extraction and the RAM model are
     -- checked by simulation (gatesim ice40)
-    let ex := Bram.extract m0
+    let ex := Bram.prepare m0
     let ramsOut := (opt ["--arch"] args) == some "ice40" && !ex.2.isEmpty && (opt ["--gate"] args).isNone
     let m := if ramsOut then ex.1 else m0
     let stamp ← IO.monoNanosNow

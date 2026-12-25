@@ -1,6 +1,6 @@
 /-! An RV32I processor as a builder, multi-cycle: fetch, decode, execute and
 (for loads and stores) memory, 3 or 4 cycles an instruction. 1 KiB of memory
-(`2 ^ aw` words, starting as `prog`; 1 KiB with `aw` = 8, which fits iCE40 block RAM) and the register file are memories with
+(`2 ^ aw` words, starting as `prog`; up to 4 KiB with `aw` = 10) and the register file are memories with
 synchronous reads, so on iCE40 they become block RAM. `ecall` and `ebreak`
 halt it, an illegal instruction halts it with `trapped`; accesses must be
 aligned. Addresses 0x1000 … 0x1FFF are an I/O window: a store there is a

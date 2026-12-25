@@ -116,3 +116,34 @@ def withInitTest : Test := Test.build "withinit" withInit do
     let q ← rom.readSync a
     output "q" q)).2.map (fun r => (r.name, r.init))
 -- expect: [("rom", [1, 2, 3, 4])]
+
+-- A deeper memory (600 words, 10-bit addresses) is split into banks of 256 words for block RAM;
+-- the banked module behaves as the original, cycle by cycle (also from its initial contents).
+def deepMem : Module := Module.build "deep" do
+  let we ← input "we" 1
+  let wa ← input "wa" 10
+  let wd ← input "wd" 8
+  let ra ← input "ra" 10
+  let m ← memInit "m" 600 8 ((List.range 600).map (fun i => i % 251))
+  m.write we wa wd
+  let q ← m.readSync ra
+  output "q" q
+
+def deepStim (m : Module) : Test := Test.build "deep" m do
+  for i in List.range 40 do
+    poke "we" (i % 3 % 2)
+    poke "wa" ((i * 97) % 1024)
+    poke "wd" (i * 7 % 256)
+    poke "ra" ((i * 61 + 250) % 1024)
+    tick
+    peek "q"
+
+#eval (deepStim deepMem).run.trace == (deepStim (Bram.bank deepMem)).run.trace
+-- expect: true
+
+#eval (deepStim deepMem).run.trace.length
+-- expect: 40
+
+-- three banks (256, 256, 88 words), each one block RAM wide
+#eval (Bram.prepare deepMem).2.map (fun r => (r.name, r.depth, r.blocks))
+-- expect: [("m__b0", 256, 1), ("m__b1", 256, 1), ("m__b2", 88, 1)]
