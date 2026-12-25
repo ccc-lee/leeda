@@ -55,7 +55,7 @@ def listText (names : List String) : String :=
 def hasMain (src : String) : Bool :=
   src.lines.any (fun l => l.startsWith "def main " || l.startsWith "def main:")
 
-/-- The text of every `.lee` file in `dir` (for the build cache's key). -/
+/-- The text of every `.lee` file in `dir`, not in subdirectories (for the build cache's key). -/
 def dirText (dir : String) : IO String := do
   match ← IO.FS.readDir dir with
   | .error _ => return ""
@@ -67,6 +67,15 @@ def dirText (dir : String) : IO String := do
         | .ok t => acc := acc ++ n ++ "\n" ++ t
         | .error _ => pure ()
     return acc
+
+/-- `dirText` of `dir` and of its subdirectories `subs` (the library's `Lib`, `Proof`). -/
+def libText (dir : String) (subs : List String) : IO String := do
+  let top ← dirText dir
+  let mut acc := top
+  for d in subs do
+    let t ← dirText (Path.join dir d)
+    acc := acc ++ "\n[" ++ d ++ "]\n" ++ t
+  return acc
 
 /-- Runs `lee` with `LEE_PATH` set; stderr has the generated file's name replaced by the design's. -/
 def leeCall (lee lp dfile file : String) (args : List String) : IO (Option IO.Process.Output) := do
@@ -124,7 +133,7 @@ def runFile (h lee file cmd : String) (opts0 : List String) : IO Nat := do
     if native then
       -- a native build, cached by the text of everything it is made from
       let leeVer ← leeVersion lee
-      let libText ← dirText (Path.join (Path.join h "src") "Leeda")
+      let libText ← libText (Path.join (Path.join h "src") "Leeda") ["Lib", "Proof"]
       let sibText ← dirText fdir
       let key := String.hash (leeVer ++ driver ++ libText ++ sibText)
       let cache := Path.join (Path.join h "build") "cache"

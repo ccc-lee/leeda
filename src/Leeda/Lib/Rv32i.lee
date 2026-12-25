@@ -1,6 +1,6 @@
 /-! An RV32I processor as a builder, multi-cycle: fetch, decode, execute and
 (for loads and stores) memory, 3 or 4 cycles an instruction. 1 KiB of memory
-(256 words, starting as `prog`) and the register file are memories with
+(`2 ^ aw` words, starting as `prog`; 1 KiB with `aw` = 8, which fits iCE40 block RAM) and the register file are memories with
 synchronous reads, so on iCE40 they become block RAM. `ecall` and `ebreak`
 halt it, an illegal instruction halts it with `trapped`; accesses must be
 aligned. Addresses 0x1000 … 0x1FFF are an I/O window: a store there is a
@@ -9,6 +9,7 @@ pulse on `ioWe` (address `ioAddr`, word `ioData`), a load reads `ioRead`.
 `examples/rv32i.lee` checks it against Lee's ISA model `Models.RiscV`;
 `examples/soc.lee` runs it on the iCEBreaker. -/
 import Leeda.Hdl
+import Std.Arith
 
 namespace Leeda
 
@@ -25,12 +26,13 @@ structure Rv32i where
 
 /-- The processor: memory starting as `prog`; it runs while `run` is 1, and
 while it is 0 the memory takes `(we, word address, word)` from `load`;
-`dbg` adds a read port on the registers; `ioRead` is what loads from the I/O
+`aw` is the width of word addresses; `dbg` adds a read port on the registers; `ioRead` is what loads from the I/O
 window get. -/
-def rv32iCore (prog : List Nat) (run : Sig 1) (load : Sig 1 × Sig 8 × Sig 32) (dbg : Option (Sig 5))
+def rv32iCore (aw : Nat) (haw : aw ≤ 10) (prog : List Nat) (run : Sig 1) (load : Sig 1 × Sig aw × Sig 32) (dbg : Option (Sig 5))
     (ioRead : Sig 32) : Build Rv32i := do
   let (progWe, progAddr, progData) := load
-  let ram ← memInit "ram" 256 32 prog
+  let hs : 2 + aw ≤ 32 := (by omega)
+  let ram ← memInit "ram" (2 ^ aw) 32 prog
   let x ← mem "x" 32 32
   -- 0 fetch, 1 decode, 2 execute, 3 memory, 4 halted
   let state ← reg "state" 3 0
@@ -48,32 +50,41 @@ def rv32iCore (prog : List Nat) (run : Sig 1) (load : Sig 1 × Sig 8 × Sig 32) 
   let a ← x.readSyncAs "rs1_val" (inst.slice 15 5)
   let b ← x.readSyncAs "rs2_val" (inst.slice 20 5)
   -- fields (of `ir` from execute on)
-  let opc ← wire "opc" (ir.slice 0 7)
   let rd ← wire "rd" (ir.slice 7 5)
   let f3 ← wire "f3" (ir.slice 12 3)
-  let f7 ← wire "f7" (ir.slice 25 7)
   let b30 ← wire "b30" (ir.bit 30)
   let immI ← wire "imm_i" (Sig.sext (ir.slice 20 12) 32)
   let immS ← wire "imm_s" (Sig.sext (ir.slice 25 7 ++: ir.slice 7 5) 32)
   let immB ← wire "imm_b" (Sig.sext (ir.bit 31 ++: ir.bit 7 ++: ir.slice 25 6 ++: ir.slice 8 4 ++: Sig.lit 1 0) 32)
   let immU ← wire "imm_u" (ir.slice 12 20 ++: Sig.lit 12 0)
   let immJ ← wire "imm_j" (Sig.sext (ir.bit 31 ++: ir.slice 12 8 ++: ir.bit 20 ++: ir.slice 21 10 ++: Sig.lit 1 0) 32)
-  let isLui ← wire "is_lui" (opc === 55)
-  let isAuipc ← wire "is_auipc" (opc === 23)
-  let isJal ← wire "is_jal" (opc === 111)
-  let isJalr ← wire "is_jalr" ((opc === 103) &&& (f3 === 0))
-  let isBranch ← wire "is_branch" ((opc === 99) &&& (f3 =/= 2) &&& (f3 =/= 3))
-  let isLoad ← wire "is_load" ((opc === 3) &&& (f3 =/= 3) &&& (f3 =/= 6) &&& (f3 =/= 7))
-  let isStore ← wire "is_store" ((opc === 35) &&& f3.ltu 3)
+  -- decoding, in the decode cycle from the instruction word, kept in flag registers for the
+  -- execute and memory steps (off the path into the ALU)
+  let dOpc ← wire "d_opc" (inst.slice 0 7)
+  let dF3 ← wire "d_f3" (inst.slice 12 3)
+  let dF7 ← wire "d_f7" (inst.slice 25 7)
+  let dB30 ← wire "d_b30" (inst.bit 30)
+  let flag := fun (name : String) (v : Sig 1) => do
+    let r ← reg name 1 0
+    r <== mux (run &&& decode) v r
+    return r
+  let isLui ← flag "is_lui" (dOpc === 55)
+  let isAuipc ← flag "is_auipc" (dOpc === 23)
+  let isJal ← flag "is_jal" (dOpc === 111)
+  let isJalr ← flag "is_jalr" ((dOpc === 103) &&& (dF3 === 0))
+  let isBranch ← flag "is_branch" ((dOpc === 99) &&& (dF3 =/= 2) &&& (dF3 =/= 3))
+  let isLoad ← flag "is_load" ((dOpc === 3) &&& (dF3 =/= 3) &&& (dF3 =/= 6) &&& (dF3 =/= 7))
+  let isStore ← flag "is_store" ((dOpc === 35) &&& dF3.ltu 3)
   -- slli needs bit 30 clear; the other immediate operations ignore it
-  let isOpImm ← wire "is_opimm" ((opc === 19) &&& ~~~((f3 === 1) &&& b30))
-  let isOp ← wire "is_op" ((opc === 51) &&& ((f7 === 0) ||| ((f7 === 32) &&& ((f3 === 0) ||| (f3 === 5)))))
-  let isStop ← wire "is_stop" ((ir === 115) ||| (ir === 1048691))
+  let isOpImm ← flag "is_opimm" ((dOpc === 19) &&& ~~~((dF3 === 1) &&& dB30))
+  let isOp ← flag "is_op" ((dOpc === 51) &&& ((dF7 === 0) ||| ((dF7 === 32) &&& ((dF3 === 0) ||| (dF3 === 5)))))
+  let isStop ← flag "is_stop" ((inst === 115) ||| (inst === 1048691))
+  let isSub ← flag "is_sub" ((dOpc === 51) &&& dB30 &&& (dF3 === 0))
   let legal ← wire "legal" (isLui ||| isAuipc ||| isJal ||| isJalr ||| isBranch ||| isLoad ||| isStore |||
     isOpImm ||| isOp ||| isStop)
   -- the ALU: shifts use the low 5 bits of the second operand, so an immediate's serves as the amount
   let op2 ← wire "op2" (mux isOp b immI)
-  let sum ← wire "sum" (mux (isOp &&& b30 &&& (f3 === 0)) (a - op2) (a + op2))
+  let sum ← wire "sum" (mux isSub (a - op2) (a + op2))
   let shamt ← wire "shamt" (op2.slice 0 5)
   let aluOut ← wire "alu" (switch f3 [
     (0, sum), (1, Sig.shlV a shamt), (2, Sig.zext (a.lts op2) 32), (3, Sig.zext (a.ltu op2) 32),
@@ -85,7 +96,7 @@ def rv32iCore (prog : List Nat) (run : Sig 1) (load : Sig 1 × Sig 8 × Sig 32) 
     (isJal, pc + immJ), (isJalr, (a + immI) &&& Sig.lit 32 0xFFFFFFFE), (isBranch &&& taken, pc + immB)] pc4)
   -- loads and stores: the address in execute, the word in the memory step
   let eaNow ← wire "ea_now" (a + mux isStore immS immI)
-  let _ ← ram.readSyncAs "ram_q" (mux exec (eaNow.slice 2 8) (pc.slice 2 8))
+  let _ ← ram.readSyncAs "ram_q" (mux exec (eaNow.slice 2 aw hs) (pc.slice 2 aw hs))
   -- addresses 0x1000 … 0x1FFF (bit 12) are the I/O window, not memory
   let io ← wire "io" (ea.bit 12)
   let rdata ← wire "rdata" (mux io ioRead mq)
@@ -98,11 +109,14 @@ def rv32iCore (prog : List Nat) (run : Sig 1) (load : Sig 1 × Sig 8 × Sig 32) 
   let merged ← wire "merged" ((mq &&& ~~~mask) ||| (Sig.shlV sd lane &&& mask))
   -- the register written in execute (not loads) or in the memory step (loads); x0 never
   let wrExec ← wire "wr_exec" (exec &&& (isLui ||| isAuipc ||| isJal ||| isJalr ||| isOpImm ||| isOp))
-  let wrVal ← wire "wr_val" (select [
-    (memSt, loadVal), (isLui, immU), (isAuipc, pc + immU), (isJal ||| isJalr, pc4)] aluOut)
+  -- the value written back: one source at a time (the flags exclude each other), as an and-or
+  let pick := fun (c : Sig 1) (v : Sig 32) => ⟨Sig.repBit c.e 32⟩ &&& v
+  let isAlu ← wire "is_alu" (~~~memSt &&& (isOpImm ||| isOp))
+  let wrVal ← wire "wr_val" (pick memSt loadVal ||| pick (~~~memSt &&& isLui) immU |||
+    pick (~~~memSt &&& isAuipc) (pc + immU) ||| pick (~~~memSt &&& (isJal ||| isJalr)) pc4 ||| pick isAlu aluOut)
   x.write (run &&& (wrExec ||| (memSt &&& isLoad)) &&& (rd =/= 0)) rd wrVal
   -- the memory: stores in the memory step; while not running, the program
-  ram.write (mux run (memSt &&& isStore &&& ~~~io) progWe) (mux run (ea.slice 2 8) progAddr) (mux run merged progData)
+  ram.write (mux run (memSt &&& isStore &&& ~~~io) progWe) (mux run (ea.slice 2 aw hs) progAddr) (mux run merged progData)
   let stop ← wire "stop" (isStop ||| ~~~legal)
   let ldst ← wire "ldst" (isLoad ||| isStore)
   state <== mux run (select [

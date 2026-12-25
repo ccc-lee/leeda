@@ -327,12 +327,54 @@ theorem orAll_unit (l : List Bool) (u : Unit) : Gates.orAll l u = Gates.orAll l 
   cases u
   rfl
 
+theorem unit_eq (u : Unit) : u = () := by
+  cases u
+  rfl
+
+theorem orPairs_cons2 (x y : Bool) (rest : List Bool) (u : Unit) :
+    (Gates.orPairs (x :: y :: rest) u).1 = ((x || y) :: (Gates.orPairs rest u).1) unfolding Gates.orPairs := rfl
+
+/-- A round of pairs keeps the or of all bits. -/
+theorem orPairs_or : (l : List Bool) → (Gates.orAll (Gates.orPairs l ()).1 ()).1 = (Gates.orAll l ()).1
+    unfolding Gates.orPairs
+  | [] => rfl
+  | [_] => rfl
+  | x :: y :: rest => by
+    have ih := orPairs_or rest
+    rw [orPairs_cons2, orAll_cons, ih, orAll_cons, orAll_cons]
+    cases x <;> cases y <;> rfl
+
+theorem orTree_zero (l : List Bool) (u : Unit) : Gates.orTree 0 l u = Gates.orAll l u unfolding Gates.orTree := rfl
+
+theorem orTree_nil (f : Nat) (u : Unit) : (Gates.orTree (f + 1) ([] : List Bool) u).1 = false
+    unfolding Gates.orTree := rfl
+
+theorem orTree_one (f : Nat) (x : Bool) (u : Unit) : (Gates.orTree (f + 1) [x] u).1 = x unfolding Gates.orTree := rfl
+
+theorem orTree_step (f : Nat) (x y : Bool) (rest : List Bool) (u : Unit) :
+    Gates.orTree (f + 1) (x :: y :: rest) u =
+      Gates.orTree f (Gates.orPairs (x :: y :: rest) u).1 (Gates.orPairs (x :: y :: rest) u).2
+    unfolding Gates.orTree := rfl
+
+/-- The balanced or computes the chain's or. -/
+theorem orTree_or : (f : Nat) → (l : List Bool) → (u : Unit) → (Gates.orTree f l u).1 = (Gates.orAll l ()).1
+  | 0, l, u => by
+    rw [orTree_zero, unit_eq u]
+  | f + 1, [], u => by
+    rw [orTree_nil]
+    exact Eq.symm (orAll_nil ())
+  | f + 1, [x], u => by
+    rw [orTree_one, orAll_cons, orAll_nil]
+    cases x <;> rfl
+  | f + 1, x :: y :: rest, u => by
+    rw [orTree_step, orTree_or f _ _, unit_eq u, orPairs_or]
+
 /-- `==` as synthesis builds it (`Gates.eqN`) is `Expr.eval`'s `==`. -/
 theorem eq_eval (a b : List Bool) (h : a.length = b.length) :
     (Gates.eqN a b ()).1 = true ↔ val a = val b unfolding Gates.eqN := by
   have c := not_false_iff (Gates.orAll (Gates.xorN a b ()).1 ()).1 (a = b) (orAll_xor () a b h)
-  show (!(Gates.orAll (Gates.xorN a b ()).1 (Gates.xorN a b ()).2).1) = true ↔ val a = val b
-  rw [orAll_unit]
+  show (!(Gates.orTree (Gates.xorN a b ()).1.length (Gates.xorN a b ()).1 (Gates.xorN a b ()).2).1) = true ↔ val a = val b
+  rw [orTree_or]
   constructor
   · intro e
     have := c.1 e

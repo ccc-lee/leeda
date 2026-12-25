@@ -74,10 +74,28 @@ def orAll : List β → σ → β × σ
     let r := orAll xs s
     Gates.gor r.2 x r.1
 
-/-- `a = b`. -/
+/-- One round of a balanced or: adjacent pairs or-ed (an odd last bit kept). -/
+def orPairs : List β → σ → List β × σ
+  | x :: y :: rest, s =>
+    let r := Gates.gor s x y
+    let t := orPairs rest r.2
+    (r.1 :: t.1, t.2)
+  | l, s => (l, s)
+
+/-- Or of all bits as a balanced tree: rounds of `orPairs` (`fuel` rounds at
+most, then `orAll`): log₂ n levels, not n. -/
+def orTree : Nat → List β → σ → β × σ
+  | 0, l, s => orAll l s
+  | _ + 1, [], s => (Gates.lit (σ := σ) false, s)
+  | _ + 1, [x], s => (x, s)
+  | f + 1, l, s =>
+    let p := orPairs l s
+    orTree f p.1 p.2
+
+/-- `a = b`: no bit of `a ⊕ b` set, the or as a balanced tree. -/
 def eqN (a b : List β) (s : σ) : β × σ :=
   let x := xorN a b s
-  let o := orAll x.1 x.2
+  let o := orTree x.1.length x.1 x.2
   Gates.gnot o.2 o.1
 
 /-- `a < b`, unsigned: no carry out of `a - b`. -/

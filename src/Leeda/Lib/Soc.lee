@@ -15,7 +15,7 @@ green while the processor runs. -/
 def socWith (name : String) (div : Nat) (prog : List Nat) : Module := Module.build name do
   -- the transmitter's busy flag, a cycle late: what loads from the I/O window read
   let status ← reg "io_status" 1 0
-  let cpu ← rv32iCore prog (Sig.lit 1 1) (Sig.lit 1 0, Sig.lit 8 0, Sig.lit 32 0) none (Sig.zext status 32)
+  let cpu ← rv32iCore 8 (by decide) prog (Sig.lit 1 1) (Sig.lit 1 0, Sig.lit 8 0, Sig.lit 32 0) none (Sig.zext status 32)
   let (tx, busy) ← txLogic div cpu.ioWe (cpu.ioData.slice 0 8)
   status <== busy
   output "tx" tx
