@@ -89,11 +89,13 @@ def rv32iCore (aw : Nat) (haw : aw ≤ 10) (prog : List Nat) (run : Sig 1) (load
   let aluOut ← wire "alu" (switch f3 [
     (0, sum), (1, Sig.shlV a shamt), (2, Sig.zext (a.lts op2) 32), (3, Sig.zext (a.ltu op2) 32),
     (4, a ^^^ op2), (5, mux b30 (Sig.sraV a shamt) (Sig.shrV a shamt)), (6, a ||| op2)] (a &&& op2))
-  let taken ← wire "taken" (switch f3 [
-    (0, a === b), (1, a =/= b), (4, a.lts b), (5, ~~~(a.lts b)), (6, a.ltu b)] (~~~(a.ltu b)))
+  -- branches: beq/bne compare equal, blt/bge signed, bltu/bgeu unsigned; f3's bit 0 negates
+  -- (decoded from the bits so that only one mux follows the comparators' carry chains)
+  let taken ← wire "taken" (mux (f3.bit 2) (mux (f3.bit 1) (a.ltu b) (a.lts b)) (a === b) ^^^ f3.bit 0)
   let pc4 ← wire "pc4" (pc + 4)
-  let target ← wire "target" (select [
-    (isJal, pc + immJ), (isJalr, (a + immI) &&& Sig.lit 32 0xFFFFFFFE), (isBranch &&& taken, pc + immB)] pc4)
+  -- the jumps' targets first, the branch's (which waits for `taken`) chosen last
+  let jumpTo ← wire "jump_to" (mux isJal (pc + immJ) (mux isJalr ((a + immI) &&& Sig.lit 32 0xFFFFFFFE) pc4))
+  let target ← wire "target" (mux (isBranch &&& taken) (pc + immB) jumpTo)
   -- loads and stores: the address in execute, the word in the memory step
   let eaNow ← wire "ea_now" (a + mux isStore immS immI)
   let _ ← ram.readSyncAs "ram_q" (mux exec (eaNow.slice 2 aw hs) (pc.slice 2 aw hs))

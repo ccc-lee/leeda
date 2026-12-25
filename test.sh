@@ -59,9 +59,9 @@ for f in examples/*.lee; do
     check "$n" ice40eq bin/leeda equiv --arch ice40 --timeout 600 "$f"
   elif have yosys; then
     check "$n" readback yosys -q -p "read_json $out/$n.json; hierarchy -check -auto-top; check -assert"
-    check "$n" equiv bin/leeda equiv "$f"
-    check "$n" ice40eq bin/leeda equiv --arch ice40 "$f"
-    check "$n" asiceq bin/leeda equiv --arch sky130 "$f"
+    check "$n" equiv bin/leeda equiv --timeout 300 "$f"
+    check "$n" ice40eq bin/leeda equiv --arch ice40 --timeout 300 "$f"
+    check "$n" asiceq bin/leeda equiv --arch sky130 --timeout 300 "$f"
   fi
   echo
 done
