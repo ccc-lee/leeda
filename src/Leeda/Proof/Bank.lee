@@ -147,7 +147,7 @@ theorem pickBank_eval (look : String → Nat) (q : String) (w kw : Nat) (hi : Ex
     (n : Nat) → n ≤ 2 ^ kw → (Bram.pickBank q w kw hi n).eval look =
       (if hi.eval look < n then look (Bram.bankName q (hi.eval look)) % 2 ^ w else 0)
   | 0, _ => by
-    rw [pickBank_zero, eval_const]
+    rw [pickBank_zero, eval_const]; rfl
   | n + 1, hn => by
     rw [pickBank_succ, eval_mux, eval_eq, eval_const, eval_ref]
     have hlt : n < 2 ^ kw := by omega

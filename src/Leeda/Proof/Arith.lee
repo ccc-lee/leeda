@@ -90,7 +90,7 @@ theorem val_notN' : (xs : List Bool) → val (notB xs).1 + val xs + 1 = 2 ^ xs.l
     unfolding Gates.notN List.length
   | [] => by
     show val [] + val [] + 1 = 1
-    rw [val_nil]
+    rw [val_nil]; rfl
   | x :: xs => by
     have ih := val_notN' xs
     have hb := bit_not' x
